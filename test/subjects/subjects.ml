@@ -234,6 +234,25 @@ let queue =
             s.sum);
     }
 
+let backoff =
+  let open Semantics.Backoff in
+  let hidden (_ : float) = "<float>" in
+  semantics "Backoff"
+    {
+      Native.init;
+      actions = [ ("fire", fire); ("retry", retry); ("strict", strict) ];
+      properties = [ (property "Backoff.short", short) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ plans = %s; last = %s }"
+            (list
+               (fun { attempt; after } ->
+                 Printf.sprintf "{ attempt = %d; after = %s }" attempt
+                   (hidden after))
+               s.plans)
+            (option hidden s.last));
+    }
+
 let products =
   let open Semantics.Products in
   let color = function Red -> "Red" | Green -> "Green" in
@@ -439,6 +458,7 @@ let all =
     guards;
     library;
     queue;
+    backoff;
     semantics "Overflowing"
       Semantics.Overflowing.
         {

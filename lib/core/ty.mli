@@ -3,12 +3,21 @@ type t =
   | Bool
   | Int
   | String  (** Opaque: compared for equality only. *)
+  | Float  (** Opaque: never looked at. *)
+  | Opaque of opaque
   | List of t
   | Variant of variant  (** Every constructor is constant. *)
   | Sum of sum
   | Option of t
   | Record of record
   | Tuple of t list
+
+and opaque = {
+  opaque_key : string;  (** Identity of the declaration. *)
+  opaque_name : string;
+  opaque_unit : string;  (** The unit that declares it. *)
+}
+(** A type whose values are stored and passed on, but never looked at. *)
 
 and variant = {
   variant_key : string;  (** Identity of the declaration. *)
@@ -32,7 +41,7 @@ and record = {
 }
 
 (** What gives a type more values than can be listed. *)
-type source = Integers | Strings | Lists
+type source = Integers | Strings | Lists | Hidden
 
 val equal : t -> t -> bool
 val key : t -> string
@@ -48,3 +57,6 @@ val size : count:(source -> int) -> t -> int
 (** Saturates at [max_int]. *)
 
 val enumerate : values:(source -> Value.t list) -> t -> Value.t list
+
+val hidden_part : t -> string option
+(** The first [Float] or [Opaque] type inside, by name. *)

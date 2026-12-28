@@ -12,9 +12,13 @@ type domain = {
 type binding = { role : role; domains : domain list }
 type mark = Marked | Unmarked
 
+type opaque = { type_name : string; declared_at : Location.t }
+(** One [[@@@tla.opaque: Module.type]]. *)
+
 val binding : Parsetree.attributes -> binding
 val state : Parsetree.attributes -> mark
 val model : Parsetree.attributes -> mark
+val opaques : Compiled_unit.t -> opaque list
 
 val checked_values :
   ?location:Location.t -> string -> literal list -> Ocaml_tla_core.Value.t list

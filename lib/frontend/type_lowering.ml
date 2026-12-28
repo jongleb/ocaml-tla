@@ -80,7 +80,8 @@ let lowering =
                  (fun (constructor : Types.constructor_declaration) ->
                    String.equal (Ident.name constructor.cd_id) name)
                  constructors)
-        | Predefined name -> Error (name ^ " has no inline record")
+        | Hidden { type_name = name; _ } | Predefined name ->
+            Error (name ^ " has no inline record")
         | Unknown_type reason -> Error reason)
     | Tconstr (path, arguments, _) ->
         let* arguments = several arguments in
@@ -93,11 +94,20 @@ let lowering =
     | Predefined "bool", [] -> Ok Bool
     | Predefined "int", [] -> Ok Int
     | Predefined "string", [] -> Ok String
+    | Predefined "float", [] -> Ok Float
     | Predefined "option", [ ty ] -> Ok (Option ty)
     | Predefined "list", [ ty ] -> Ok (List ty)
     | Predefined name, _ -> Error (name ^ " is outside the supported subset")
     | Unknown_type reason, _ -> Error reason
     | Declared declared, _ -> declaration visiting declared arguments
+    | Hidden { type_key; type_name; declared_in; _ }, _ ->
+        Ok
+          (Opaque
+             {
+               opaque_key = applied type_key arguments;
+               opaque_name = type_name;
+               opaque_unit = (Program.scope_unit declared_in).name;
+             })
   and labels_of ~instance visiting (declared : Program.declared_type) owner
       labels =
     let field (label : Types.label_declaration) () =
@@ -240,7 +250,7 @@ let rec arrows t =
           match arrows { scope; expression } with
           | { arguments = []; _ } -> { arguments = []; result = t }
           | expanded -> expanded)
-      | Declared _ | Predefined _ | Unknown_type _ ->
+      | Declared _ | Hidden _ | Predefined _ | Unknown_type _ ->
           { arguments = []; result = t })
   | _ -> { arguments = []; result = t }
 
@@ -270,7 +280,8 @@ let instantiate ~scheme:schemes ~outer instance =
         in
         match (Program.type_ schemes.scope a, Program.type_ from.scope b) with
         | Predefined a, Predefined b when String.equal a b -> inside ()
-        | Declared a, Declared b when String.equal a.type_key b.type_key ->
+        | (Declared a, Declared b | Hidden a, Hidden b)
+          when String.equal a.type_key b.type_key ->
             inside ()
         | _ -> bound)
     | Tpoly (scheme, []), _ -> visit bound scheme instance from
@@ -283,7 +294,8 @@ let compare_state ~state ~identity t =
   let same_identity () =
     match (state : Ty.t) with
     | Variant _ | Sum _ | Record _ -> true
-    | Unit | Bool | Int | String | List _ | Option _ | Tuple _ -> (
+    | Unit | Bool | Int | String | Float | Opaque _ | List _ | Option _
+    | Tuple _ -> (
         match Types.get_desc t.expression with
         | Tconstr (path, _, _) ->
             Option.equal String.equal identity

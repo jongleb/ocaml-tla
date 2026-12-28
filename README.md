@@ -157,7 +157,7 @@ With `(lang dune 3.21)`, this fails `dune runtest` when a property breaks:
 
 ## Supported OCaml
 
-Supported: `unit`, `bool`, `int`, `string`, `option`, `list`, tuples, immutable
+Supported: `unit`, `bool`, `int`, `float`, `string`, `option`, `list`, tuples, immutable
 records, variants with or without data, including inline records and instances of
 parameterized types; `let`, local functions, `if`, exhaustive `match` with nested
 patterns, `|`, `as` and `when`, record updates, direct calls between modules,
@@ -169,13 +169,24 @@ labeled arguments; `+`, `-`, `min`, `max`, comparisons, `=`, `<>`, `not`, `&&`,
   `length`, `map`, `mem`, `mem_assoc`, `remove_assoc`, `rev`
 - `Option`: `bind`, `fold`, `is_none`, `is_some`, `map`, `some`, `to_list`, `value`
 
-Strings are opaque: they can be written, matched and compared for equality, and
+Floats can be computed, stored and passed on, but their value is not known to the
+model, so code that compares or rounds them is refused. A type can be treated the same
+way, which keeps its implementation out of the model:
+
+```ocaml
+[@@@tla.opaque: Duration.t]
+```
+
+Functions of its unit that return the type are then assumed to neither fail nor have
+effects; the report lists this. Name the type the way `inspect` prints it.
+
+Strings are opaque too: they can be written, matched and compared for equality, and
 nothing else. A list that grows without a limit gives endless states, so the check
 ends as inconclusive when the time runs out.
 
 Anything else that an action, `init` or a property reaches is refused, with its
 location and call chain. That includes mutation, recursion, exceptions, functions
-as data, optional arguments, floats, recursive types, labeled tuples, functors and
+as data, optional arguments, characters, recursive types, labeled tuples, functors and
 multiplication. Such code is fine where the model does not reach it, as long as
 loading the module does not run it.
 

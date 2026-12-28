@@ -259,7 +259,18 @@ let unsupported =
       "let keep s = match s.n with n when n * 2 = 0 -> s | _ -> s";
     case "or patterns over exceptions" "[unsupported_pattern]"
       "let keep s = match s.n with 0 | exception Not_found -> s | _ -> s";
-    case "floats" "[unsupported_type]" "let keep s = let _ = 1.5 in { n = s.n }";
+    case "comparing floats" "compares values with a float inside"
+      "let keep s = if Some 1.5 = None then s else { n = s.n }";
+    case "ordering floats" "compares values with a float inside"
+      "let keep s = if 1.5 < 2. then s else { n = s.n }";
+    case "looking for floats" "compares values with a float inside"
+      "let keep s = if List.mem 1.5 [ 2. ] then s else { n = s.n }";
+    case "integers from floats" "Stdlib.Float.to_int"
+      "let keep s = { n = s.n + Float.to_int 1.5 }";
+    case "float patterns" "[unsupported_pattern]"
+      "let keep s = match 1.5 with 2. -> s | _ -> { n = s.n }";
+    case "characters" "[unsupported_type]"
+      "let keep s = let _ = 'x' in { n = s.n }";
     case "string building" "Stdlib.(^)"
       "let keep s = if \"a\" ^ \"b\" = \"ab\" then s else { n = s.n }";
     case "ordering on strings" "ordering is supported on int only"
@@ -296,8 +307,8 @@ let unsupported =
     rejects "T08 generalized constructors"
       "type t = A : int -> t | B : t\nlet init = B"
       [ "[unsupported_state]"; "constructor M.t.A: it has its own result type" ];
-    rejects "T08 unsupported payloads" "type t = A of float | B\nlet init = B"
-      [ "constructor M.t.A: float is outside" ];
+    rejects "T08 unsupported payloads" "type t = A of char | B\nlet init = B"
+      [ "constructor M.t.A: char is outside" ];
     rejects "T08 recursive payloads"
       "type t = Leaf | Node of t\nlet init = Leaf" [ "M.t is recursive" ];
     rejects "a state type with a parameter"
@@ -331,6 +342,68 @@ let unsupported =
          "let keep (s : t) (name : string) : t = if name = \"\" then s else s")
       [ "[missing_domain]"; "name of M.keep is a string without a domain" ]
       ~command:[ "emit"; "m.cmt" ];
+    rejects "floats as inputs"
+      (around
+         "let keep (s : t) (f : float option) : t = if f = None then s else s")
+      [ "[unsupported_parameter]"; "contains a float" ];
+    accepts "an opaque type"
+      (around
+         "module Span = struct\n\
+          type t = Ms of int\n\
+          let of_seconds s = Ms (Float.to_int (s *. 1000.))\n\
+          let zero = Ms 0\n\
+          let to_ms (Ms n) = n\n\
+          end\n\
+          [@@@tla.opaque: M.Span.t]\n\
+          let pause n = snd (n, Span.of_seconds (0.5 *. float_of_int n))\n\
+          let keep s = let _ = (pause s.n, Span.zero) in { n = s.n }")
+      [ "action     keep"; "M.Span.t is opaque" ];
+    rejects "looking inside an opaque type"
+      (around
+         "module Span = struct\n\
+          type t = Ms of int\n\
+          let of_seconds s = Ms (Float.to_int (s *. 1000.))\n\
+          let zero = Ms 0\n\
+          let to_ms (Ms n) = n\n\
+          end\n\
+          [@@@tla.opaque: M.Span.t]\n\
+          let keep s = { n = Span.to_ms Span.zero + s.n }")
+      [ "[unsupported_pattern]"; "M.Span.t is opaque" ];
+    rejects "building an opaque type"
+      (around
+         "module Span = struct\n\
+          type t = Ms of int\n\
+          let of_seconds s = Ms (Float.to_int (s *. 1000.))\n\
+          let zero = Ms 0\n\
+          let to_ms (Ms n) = n\n\
+          end\n\
+          [@@@tla.opaque: M.Span.t]\n\
+          let keep s = let _ = Some (Span.Ms 1) in { n = s.n }")
+      [ "building the opaque M.Span.t" ];
+    rejects "comparing an opaque type"
+      (around
+         "module Span = struct\n\
+          type t = Ms of int\n\
+          let of_seconds s = Ms (Float.to_int (s *. 1000.))\n\
+          let zero = Ms 0\n\
+          let to_ms (Ms n) = n\n\
+          end\n\
+          [@@@tla.opaque: M.Span.t]\n\
+          let keep s = if Span.zero = Span.zero then s else { n = s.n }")
+      [ "compares values with a M.Span.t inside" ];
+    rejects "an opaque type the model has not"
+      (around "[@@@tla.opaque: M.Spam.t]\nlet keep s = { n = s.n }")
+      [ "[unused_opaque]"; "M.Spam.t" ];
+    rejects "an opaque type given as text"
+      (around "[@@@tla.opaque \"M.t\"]\nlet keep s = { n = s.n }")
+      [ "[malformed_attribute]" ];
+    accepts "derived code at startup"
+      (around
+         "module Runtime = struct let compare = compare end\n\
+          let order : int -> int -> int = let open! Runtime in fun a b -> \
+          compare a b\n\
+          let keep s = { n = s.n }")
+      [ "action     keep" ];
     rejects "lists as inputs"
       (around "let keep (s : t) (l : bool list) : t = if l = [] then s else s")
       [ "[unsupported_parameter]"; "contains a list" ];

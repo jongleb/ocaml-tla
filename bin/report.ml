@@ -58,39 +58,53 @@ let assumptions t =
                 ];
             }
     in
-    [
-      {
-        kind = "integer_range";
-        description =
-          Printf.sprintf
-            "integers stay within %d..%d; leaving it is inconclusive"
-            Safe_int.minimum Safe_int.maximum;
-        details =
-          [
-            ("minimum", `Int Safe_int.minimum);
-            ("maximum", `Int Safe_int.maximum);
-          ];
-      };
-      {
-        kind = "scope";
-        description =
-          "safety of sequential calls to the listed actions, starting from init";
-        details = [];
-      };
-      (match t.input with
-      | Source ->
-          {
-            kind = "input";
-            description = "artifacts were rebuilt by Dune from current sources";
-            details = [];
-          }
-      | Artifact ->
-          {
-            kind = "input";
-            description = "the result applies to the given compiled artifacts";
-            details = [];
-          });
-    ]
+    List.map
+      (fun name ->
+        {
+          kind = "opaque";
+          description =
+            Printf.sprintf
+              "%s is opaque; its module's functions returning it neither fail \
+               nor have effects"
+              name;
+          details = [ ("type", `String name) ];
+        })
+      analysis.opaque
+    @ [
+        {
+          kind = "integer_range";
+          description =
+            Printf.sprintf
+              "integers stay within %d..%d; leaving it is inconclusive"
+              Safe_int.minimum Safe_int.maximum;
+          details =
+            [
+              ("minimum", `Int Safe_int.minimum);
+              ("maximum", `Int Safe_int.maximum);
+            ];
+        };
+        {
+          kind = "scope";
+          description =
+            "safety of sequential calls to the listed actions, starting from \
+             init";
+          details = [];
+        };
+        (match t.input with
+        | Source ->
+            {
+              kind = "input";
+              description =
+                "artifacts were rebuilt by Dune from current sources";
+              details = [];
+            }
+        | Artifact ->
+            {
+              kind = "input";
+              description = "the result applies to the given compiled artifacts";
+              details = [];
+            });
+      ]
     @ List.concat_map
         (fun (action : Analysis.action) ->
           List.filter_map (domain action) action.parameters)

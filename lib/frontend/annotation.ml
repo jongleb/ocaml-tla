@@ -11,6 +11,7 @@ type domain = {
 
 type binding = { role : role; domains : domain list }
 type mark = Marked | Unmarked
+type opaque = { type_name : string; declared_at : Location.t }
 
 let ours attributes =
   List.filter
@@ -159,6 +160,25 @@ let single expected attributes =
       in
       unsupported offending ("a single " ^ expected)
 
+let opaque (item : Typedtree.structure_item) =
+  match item.str_desc with
+  | Tstr_attribute
+      { attr_name = { txt = "tla.opaque"; _ }; attr_payload; attr_loc } -> (
+      match attr_payload with
+      | PTyp { ptyp_desc = Ptyp_constr ({ txt; _ }, []); _ } ->
+          Some
+            {
+              type_name = String.concat "." (Longident.flatten txt);
+              declared_at = attr_loc;
+            }
+      | PTyp _ | PStr _ | PSig _ | PPat _ ->
+          Reject.fail ~location:attr_loc "malformed_attribute"
+            "expected [@@@tla.opaque: Module.type]")
+  | _ -> None
+
+let opaques (unit : Compiled_unit.t) =
+  List.filter_map opaque unit.structure.str_items
+
 let state attributes = single "tla.state" attributes
 let model attributes = single "tla.model" attributes
 
@@ -199,7 +219,13 @@ let reject_misplaced (unit : Compiled_unit.t) =
     | Tmod_unpack _ ->
         ()
   in
-  List.iter visit_item unit.structure.str_items;
+  List.iter
+    (fun item ->
+      Option.iter
+        (fun { declared_at; _ } -> Hashtbl.replace accepted declared_at ())
+        (opaque item);
+      visit_item item)
+    unit.structure.str_items;
   let iterator place =
     {
       Tast_iterator.default_iterator with

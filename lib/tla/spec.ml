@@ -103,8 +103,8 @@ let of_model (model : Model.t) =
   let record_field (expr : Expr.t) name =
     match expr.ty with
     | Record record -> field_name record name
-    | Unit | Bool | Int | String | List _ | Variant _ | Sum _ | Option _
-    | Tuple _ ->
+    | Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _ | Sum _
+    | Option _ | Tuple _ ->
         Names.sanitize name
   in
   let conjunction a b = Infix ("/\\", a, b) in
@@ -580,7 +580,9 @@ let of_model (model : Model.t) =
           tagged sum_name (first :: rest)
       | Option ty -> tagged Ty.option_name (Ty.option_cases ty)
       | List ty -> `Assoc [ ("kind", text "list"); ("items", type_map ty) ]
-      | Unit | Bool | Int | String ->
+      | Opaque { opaque_name; _ } ->
+          `Assoc [ ("kind", text "opaque"); ("name", text opaque_name) ]
+      | Unit | Bool | Int | String | Float ->
           `Assoc [ ("kind", text (Ty.to_string ty)) ]
       | Tuple types ->
           `Assoc

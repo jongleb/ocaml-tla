@@ -34,7 +34,11 @@ let check world ~(init : Program.binding option) (unit : Compiled_unit.t) =
         | Some (written, None) ->
             List.iter (fun (_, value) -> expression value) written
         | Some (_, Some _) | None -> evaluate source)
-    | _ -> evaluate source
+    | _ -> (
+        match Compat.local_open source with
+        | Some ({ open_expr = { mod_desc = Tmod_ident _; _ }; _ }, body) ->
+            expression body
+        | Some _ | None -> evaluate source)
   in
   let binding (source : Typedtree.value_binding) =
     let models_init =

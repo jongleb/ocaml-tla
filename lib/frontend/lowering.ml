@@ -164,6 +164,14 @@ let literal env location n =
         (Printf.sprintf "%d is outside %d..%d" n Safe_int.minimum
            Safe_int.maximum)
 
+let within_opaque (binding : Program.binding) (ty : Ty.t) =
+  match ty with
+  | Opaque { opaque_unit; _ }
+    when String.equal opaque_unit
+           (Program.unit_of binding.owner : Compiled_unit.t).name ->
+      `Hidden
+  | _ -> `Visible
+
 let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
   let unsupported what =
     fail env source.pat_loc "unsupported_pattern"
@@ -241,7 +249,20 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
       (env, Either (first, second))
   | None, Tpat_constant (Const_int n), Int ->
       (env, Integer (literal env source.pat_loc n))
+  | _, _, Opaque { opaque_name; _ } ->
+      unsupported ("the type " ^ opaque_name ^ " is opaque, so these")
   | _ -> unsupported "these"
+
+let unseen location ty arguments : Expr.t =
+  let build desc : Expr.t = { desc; ty; span = Reject.span location } in
+  let value = build (Constant (Opaque (Ty.to_string ty))) in
+  match arguments with
+  | [] -> value
+  | arguments ->
+      build
+        (Let
+           ( List.map (fun argument -> (Expr.Wildcard, argument)) arguments,
+             value ))
 
 let rec lower t env (source : Typedtree.expression) : Expr.t =
   let location = source.exp_loc in
@@ -277,8 +298,11 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
   | Texp_constant (Const_int n) ->
       build (Constant (Int (literal env location n)))
   | Texp_constant (Const_string (text, _, _)) -> build (Constant (String text))
+  | Texp_constant (Const_float _) ->
+      build (Constant (Opaque (Ty.to_string Float)))
   | Texp_constant _ ->
-      unsupported "only integer and string literals are supported; this one is"
+      unsupported
+        "only integer, float and string literals are supported; this one is"
   | Texp_ident (path, _, _) -> (
       let ty = type_of source in
       let local =
@@ -290,8 +314,9 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
       | Some binder -> build (Variable binder)
       | None -> (
           match Program.value env.scope path with
+          | Binding binding when within_opaque binding ty = `Hidden ->
+              build (Constant (Opaque (Ty.to_string ty)))
           | Binding binding ->
-              ignore ty;
               let id =
                 define t env location binding
                   {
@@ -300,6 +325,8 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
                   }
               in
               build (Call (id, []))
+          | Standard _ when Ty.equal ty Float ->
+              build (Constant (Opaque (Ty.to_string ty)))
           | Standard name -> unsupported ("Stdlib." ^ name ^ " is")
           | Unresolved reason ->
               fail env location "unresolved_value"
@@ -374,18 +401,27 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
           | [ head; tail ] ->
               build (Append ({ tail with desc = List [ head ] }, tail))
           | _ -> unsupported "this constructor is")
-      | Int | String | Record _ | Tuple _ -> unsupported "this constructor is")
+      | Opaque { opaque_name; _ } ->
+          unsupported ("building the opaque " ^ opaque_name ^ " is")
+      | Int | String | Float | Record _ | Tuple _ ->
+          unsupported "this constructor is")
   | Texp_record _ -> (
       let write (name, value) = (name, descend value) in
-      match Compat.record_expression source with
-      | Some (written, None) -> build (Record (List.map write written))
-      | Some (written, Some base) ->
+      match (Compat.record_expression source, type_of source) with
+      | _, Opaque { opaque_name; _ } ->
+          unsupported ("building the opaque " ^ opaque_name ^ " is")
+      | Some (written, None), _ -> build (Record (List.map write written))
+      | Some (written, Some base), _ ->
           let written = List.map write written in
           build (Update (descend base, written))
-      | None -> unsupported "this record is")
+      | None, _ -> unsupported "this record is")
   | Texp_field _ -> (
       match Compat.field_expression source with
-      | Some (record, name) -> build (Field (descend record, name))
+      | Some (record, name) -> (
+          match descend record with
+          | { ty = Opaque { opaque_name; _ }; _ } ->
+              unsupported ("looking inside the opaque " ^ opaque_name ^ " is")
+          | record -> build (Field (record, name)))
       | None -> unsupported "this field is")
   | Texp_sequence (first, second) ->
       let first = descend first in
@@ -584,6 +620,8 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
           match target () with
           | Standard name -> standard t env location ty name arguments
           | Unresolved reason -> unsupported (Path.name path ^ ": " ^ reason)
+          | Binding binding when within_opaque binding ty = `Hidden ->
+              unseen location ty (List.map value arguments)
           | Binding binding ->
               let id =
                 define t env location binding
@@ -742,7 +780,6 @@ and standard t env location ty name arguments : Expr.t =
            step = step (variable accumulator ty) (variable item (element list));
          })
   in
-  let equal a b = make Ty.Bool (Compare (Equal, a, b)) in
   let choose condition (yes : Expr.t) no =
     make yes.ty (If (condition, yes, no))
   in
@@ -771,13 +808,23 @@ and standard t env location ty name arguments : Expr.t =
         on_option reached ~none:(found item) ~some:(fun _ -> reached))
   in
   let compare comparison a b =
+    Option.iter
+      (fun name ->
+        unsupported
+          (Printf.sprintf
+             "this compares values with a %s inside, which the model does not \
+              know"
+             name))
+      (Ty.hidden_part a.Expr.ty);
     match ((comparison : Expr.comparison), a.Expr.ty) with
     | (Equal | Different), _ | _, Ty.Int -> build (Compare (comparison, a, b))
     | (Less | Less_equal | Greater | Greater_equal), _ ->
         unsupported "ordering is supported on int only"
   in
+  let equal a b = { (compare Expr.Equal a b) with ty = Bool } in
   let extremum comparison a b =
     several [ a; b ] (function
+      | [ { ty = Float; _ }; _ ] -> unseen location Ty.Float []
       | [ a; b ] when Ty.equal a.ty Int -> choose (compare comparison a b) a b
       | _ -> unsupported "ordering is supported on int only")
   in
@@ -915,6 +962,14 @@ and standard t env location ty name arguments : Expr.t =
             | _ -> unsupported "this call is not supported"))
   | "Option.to_list", [ option ] ->
       on_option (value option) ~none:(empty ty) ~some:single
+  | ( ( "+." | "-." | "*." | "/." | "**" | "~-." | "~+." | "float_of_int"
+      | "float" | "sqrt" | "exp" | "log" | "floor" | "ceil" | "abs_float"
+      | "Float.of_int" | "Float.add" | "Float.sub" | "Float.mul" | "Float.div"
+      | "Float.pow" | "Float.neg" | "Float.abs" | "Float.min" | "Float.max"
+      | "Float.round" | "Float.floor" | "Float.ceil" | "Float.trunc"
+      | "Float.sqrt" | "Float.exp" | "Float.log" | "Float.rem" ),
+      arguments ) ->
+      unseen location ty (List.map value arguments)
   | name, _ ->
       unsupported
         (if String.contains name '.' then

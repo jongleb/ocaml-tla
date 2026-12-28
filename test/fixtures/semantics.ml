@@ -306,3 +306,23 @@ module Overflowing = struct
   let grow s = { items = List.map (fun n -> assert (n < 3); n + 1) s.items }
   let none s = { items = List.map (fun n -> assert (n > 5); n) (List.filter (fun n -> n > 5) s.items) }
 end
+
+module Backoff = struct
+  type plan = { attempt : int; after : float }
+  type t = { plans : plan list; last : float option }
+
+  let init = { plans = []; last = None }
+  let pause attempt = Float.min 10. (0.25 *. (2. ** float_of_int (max 0 (attempt - 1))))
+
+  let retry s =
+    let attempt = 1 + List.length s.plans in
+    if attempt > 3 then s else { s with plans = s.plans @ [ { attempt; after = pause attempt } ] }
+
+  let fire s =
+    match s.plans with
+    | [] -> { s with last = None }
+    | { attempt; after } :: plans -> { plans; last = (if attempt = 2 then Some (max after infinity) else None) }
+
+  let strict s = { s with last = Some (float_of_int (assert (List.length s.plans < 3); 1)) }
+  let[@tla.invariant] short s = List.length s.plans < 3 || Option.is_none s.last
+end

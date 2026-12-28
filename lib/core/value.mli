@@ -3,6 +3,7 @@ type t =
   | Bool of bool
   | Int of Safe_int.t
   | String of string
+  | Opaque of string  (** Any value of the type with this name. *)
   | List of t list
   | Constructor of { type_name : string; name : string }
       (** Of a type with only constant constructors. *)

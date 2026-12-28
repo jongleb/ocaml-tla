@@ -39,6 +39,7 @@ type t = {
   invariants : Model.property list;
   excluded : exclusion list;
   dependencies : string list;  (** Private definitions the model relies on. *)
+  opaque : string list;  (** Types taken as opaque, by name. *)
   diagnostics : Diagnostic.t list;
   assertions : Site.t list;
   model : Model.t option;  (** Absent when any diagnostic is an error. *)

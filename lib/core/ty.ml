@@ -3,12 +3,16 @@ type t =
   | Bool
   | Int
   | String
+  | Float
+  | Opaque of opaque
   | List of t
   | Variant of variant
   | Sum of sum
   | Option of t
   | Record of record
   | Tuple of t list
+
+and opaque = { opaque_key : string; opaque_name : string; opaque_unit : string }
 
 and variant = {
   variant_key : string;
@@ -25,19 +29,20 @@ and record = {
   fields : (string * t) list;
 }
 
-type source = Integers | Strings | Lists
+type source = Integers | Strings | Lists | Hidden
 
 let rec equal a b =
   match (a, b) with
-  | Unit, Unit | Bool, Bool | Int, Int | String, String -> true
+  | Unit, Unit | Bool, Bool | Int, Int | String, String | Float, Float -> true
+  | Opaque a, Opaque b -> String.equal a.opaque_key b.opaque_key
   | List a, List b -> equal a b
   | Variant a, Variant b -> String.equal a.variant_key b.variant_key
   | Sum a, Sum b -> String.equal a.sum_key b.sum_key
   | Option a, Option b -> equal a b
   | Record a, Record b -> String.equal a.record_key b.record_key
   | Tuple a, Tuple b -> List.equal equal a b
-  | ( ( Unit | Bool | Int | String | List _ | Variant _ | Sum _ | Option _
-      | Record _ | Tuple _ ),
+  | ( ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _
+      | Sum _ | Option _ | Record _ | Tuple _ ),
       _ ) ->
       false
 
@@ -46,6 +51,8 @@ let rec key = function
   | Bool -> "bool"
   | Int -> "int"
   | String -> "string"
+  | Float -> "float"
+  | Opaque { opaque_key; _ } -> opaque_key
   | Variant { variant_key; _ } -> variant_key
   | Sum { sum_key; _ } -> sum_key
   | Record { record_key; _ } -> record_key
@@ -66,6 +73,8 @@ let rec to_string = function
   | Bool -> "bool"
   | Int -> "int"
   | String -> "string"
+  | Float -> "float"
+  | Opaque { opaque_name; _ } -> opaque_name
   | Variant { variant_name; _ } -> variant_name
   | Sum { sum_name; _ } -> sum_name
   | Record { record_name; _ } -> record_name
@@ -75,8 +84,8 @@ let rec to_string = function
 
 and component = function
   | Tuple _ as ty -> "(" ^ to_string ty ^ ")"
-  | ( Unit | Bool | Int | String | List _ | Variant _ | Sum _ | Option _
-    | Record _ ) as ty ->
+  | ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _ | Sum _
+    | Option _ | Record _ ) as ty ->
       to_string ty
 
 let sources ty =
@@ -84,6 +93,7 @@ let sources ty =
     | Unit | Bool | Variant _ -> []
     | Int -> [ Integers ]
     | String -> [ Strings ]
+    | Float | Opaque _ -> [ Hidden ]
     | List ty -> Lists :: visit ty
     | Option ty -> visit ty
     | Tuple types -> List.concat_map visit types
@@ -102,6 +112,7 @@ let rec size ~count = function
   | Bool -> 2
   | Int -> count Integers
   | String -> count Strings
+  | Float | Opaque _ -> count Hidden
   | List _ -> count Lists
   | Variant { constructors = _, rest; _ } -> 1 + List.length rest
   | Sum { cases = first, rest; _ } -> total ~count (first :: rest)
@@ -123,6 +134,7 @@ let rec enumerate ~values = function
   | Bool -> [ Value.Bool false; Value.Bool true ]
   | Int -> values Integers
   | String -> values Strings
+  | Float | Opaque _ -> values Hidden
   | List _ -> values Lists
   | Variant { variant_name; constructors = first, rest; _ } ->
       List.map
@@ -153,3 +165,15 @@ and combinations ~values = function
       List.concat_map
         (fun head -> List.map (fun tail -> head :: tail) tails)
         (enumerate ~values ty)
+
+let rec hidden_part ty =
+  match ty with
+  | Unit | Bool | Int | String | Variant _ -> None
+  | Float | Opaque _ -> Some (to_string ty)
+  | List ty | Option ty -> hidden_part ty
+  | Tuple types -> List.find_map hidden_part types
+  | Record { fields; _ } -> List.find_map (fun (_, ty) -> hidden_part ty) fields
+  | Sum { cases = first, rest; _ } ->
+      List.find_map
+        (fun { payload; _ } -> List.find_map hidden_part payload)
+        (first :: rest)

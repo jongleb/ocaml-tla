@@ -64,8 +64,8 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
     let* value = eval functions env expr in
     match value with
     | Bool b -> Ok b
-    | Unit | Int _ | String _ | List _ | Constructor _ | Tagged _ | Tuple _
-    | Record _ ->
+    | Unit | Int _ | String _ | Opaque _ | List _ | Constructor _ | Tagged _
+    | Tuple _ | Record _ ->
         ill_typed "expected a boolean"
   in
   let siblings exprs =
@@ -120,8 +120,8 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
                 match holds with
                 | Bool true -> eval functions env body
                 | Bool false -> choose rest
-                | Unit | Int _ | String _ | List _ | Constructor _ | Tagged _
-                | Tuple _ | Record _ ->
+                | Unit | Int _ | String _ | Opaque _ | List _ | Constructor _
+                | Tagged _ | Tuple _ | Record _ ->
                     ill_typed "expected a boolean"))
       in
       choose cases
@@ -178,8 +178,8 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
       let* value = eval functions env record in
       match value with
       | Record fields -> Ok (List.assoc name fields)
-      | Unit | Bool _ | Int _ | String _ | List _ | Constructor _ | Tagged _
-      | Tuple _ ->
+      | Unit | Bool _ | Int _ | String _ | Opaque _ | List _ | Constructor _
+      | Tagged _ | Tuple _ ->
           ill_typed "expected a record")
   | Add (site, a, b) -> arithmetic site Safe_int.add a b
   | Subtract (site, a, b) -> arithmetic site Safe_int.subtract a b
@@ -187,8 +187,8 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
       let* value = eval functions env operand in
       match value with
       | Int n -> Ok (Value.Int (Safe_int.negate n))
-      | Unit | Bool _ | String _ | List _ | Constructor _ | Tagged _ | Tuple _
-      | Record _ ->
+      | Unit | Bool _ | String _ | Opaque _ | List _ | Constructor _ | Tagged _
+      | Tuple _ | Record _ ->
           ill_typed "expected an integer")
   | Compare (Equal, a, b) ->
       let* values = siblings [ a; b ] in

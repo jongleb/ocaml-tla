@@ -1,4 +1,9 @@
-type world = { store : Unit_store.t; indexes : (string, t) Hashtbl.t }
+type world = {
+  store : Unit_store.t;
+  indexes : (string, t) Hashtbl.t;
+  opaque : string list;
+  mutable met : string list;
+}
 
 and t = {
   world : world;
@@ -46,6 +51,7 @@ type value = Binding of binding | Standard of string | Unresolved of string
 
 type type_target =
   | Declared of declared_type
+  | Hidden of declared_type
   | Predefined of string
   | Unknown_type of string
 
@@ -59,7 +65,11 @@ type view = {
 let unit_of t = t.unit
 let inside home = { home; signatures = [] }
 let scope_unit scope = scope.home.unit
-let world store = { store; indexes = Hashtbl.create 16 }
+
+let world store ~opaque =
+  { store; indexes = Hashtbl.create 16; opaque; met = [] }
+
+let opaque_met world = world.met
 
 let index world (unit : Compiled_unit.t) =
   let build () =
@@ -315,19 +325,26 @@ let rec type_entry t id =
   | None -> Unknown_type ("unknown type " ^ Ident.name id)
 
 and canonical declared =
-  match Option.map Types.get_desc declared.declaration.type_manifest with
-  | Some (Tconstr (path, [], _))
-    when declared.declaration.type_arity = 0
-         && declared.declaration.type_private = Public ->
-      type_ declared.declared_in path
-  | Some _ | None -> Declared declared
+  let world = declared.declared_in.home.world in
+  if List.mem declared.type_name world.opaque then (
+    if not (List.mem declared.type_name world.met) then
+      world.met <- declared.type_name :: world.met;
+    Hidden declared)
+  else
+    match Option.map Types.get_desc declared.declaration.type_manifest with
+    | Some (Tconstr (path, [], _))
+      when declared.declaration.type_arity = 0
+           && declared.declaration.type_private = Public ->
+        type_ declared.declared_in path
+    | Some _ | None -> Declared declared
 
 and member_type module_ name =
   match body module_ with
   | Error (Standard_library parent) -> (
       match (standard_module parent, name) with
-      | (("Bool" | "Int" | "List" | "Option" | "String" | "Unit") as owner), "t"
-        ->
+      | ( (("Bool" | "Float" | "Int" | "List" | "Option" | "String" | "Unit") as
+           owner),
+          "t" ) ->
           Predefined (String.lowercase_ascii owner)
       | _ ->
           Unknown_type (parent ^ "." ^ name ^ " is outside the supported subset")

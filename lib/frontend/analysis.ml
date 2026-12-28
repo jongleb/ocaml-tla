@@ -36,6 +36,7 @@ type t = {
   invariants : Model.property list;
   excluded : exclusion list;
   dependencies : string list;
+  opaque : string list;
   diagnostics : Diagnostic.t list;
   assertions : Site.t list;
   model : Model.t option;
@@ -58,10 +59,14 @@ let run request =
         report diagnostic;
         None
   in
-  let world = Program.world request.store in
   let analyse () =
     Unit_store.add request.store request.unit;
     Annotation.reject_misplaced request.unit;
+    let opaques = Annotation.opaques request.unit in
+    let world =
+      Program.world request.store
+        ~opaque:(List.map (fun (o : Annotation.opaque) -> o.type_name) opaques)
+    in
     let view =
       Root.select (Program.index world request.unit) request.module_path
     in
@@ -176,12 +181,20 @@ let run request =
             explicit
         in
         let sources = Ty.sources ty in
-        if List.mem Ty.Lists sources then
-          Reject.fail ~location "unsupported_parameter"
-            (Printf.sprintf
-               "parameter %s of %s contains a list; add a wrapper that builds \
-                it, or mark it [@tla.ignore]"
-               name binding.qualified);
+        List.iter
+          (fun (source : Ty.source) ->
+            let refuse what =
+              Reject.fail ~location "unsupported_parameter"
+                (Printf.sprintf
+                   "parameter %s of %s contains %s; add a wrapper that builds \
+                    it, or mark it [@tla.ignore]"
+                   name binding.qualified what)
+            in
+            match source with
+            | Integers | Strings -> ()
+            | Lists -> refuse "a list"
+            | Hidden -> refuse "a float or an opaque value")
+          sources;
         Option.iter
           (fun ({ values; location; _ } : Annotation.domain) ->
             if List.length values <> List.length (List.concat_map given sources)
@@ -207,6 +220,7 @@ let run request =
                 | Integers -> "an int"
                 | Strings -> "a string"
                 | Lists -> "a list"
+                | Hidden -> "an opaque value"
               in
               ( 1,
                 Missing
@@ -494,6 +508,15 @@ let run request =
       fun () -> iterator.structure iterator request.unit.structure
     in
     if state <> None then unchecked ();
+    let opaque = Program.opaque_met world in
+    if !problems = [] then
+      List.iter
+        (fun ({ type_name; declared_at } : Annotation.opaque) ->
+          if not (List.mem type_name opaque) then
+            report
+              (Diagnostic.error ~span:(Reject.span declared_at) "unused_opaque"
+                 (Printf.sprintf "the model has no type named %s" type_name)))
+        opaques;
     let diagnostics = List.rev !problems in
     let failed =
       List.exists (fun (d : Diagnostic.t) -> d.severity = Error) diagnostics
@@ -550,6 +573,7 @@ let run request =
           (List.filter
              (fun name -> not (List.mem name entry_names))
              (Lowering.source_names lowering));
+      opaque;
       diagnostics;
       assertions =
         List.filter (fun (site : Site.t) -> site.kind = Assertion) sites;

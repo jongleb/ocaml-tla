@@ -32,6 +32,7 @@ type declared_type = private {
 
 type type_target =
   | Declared of declared_type
+  | Hidden of declared_type  (** One of the world's opaque types. *)
   | Predefined of string
   | Unknown_type of string
 
@@ -43,7 +44,8 @@ type view = private {
 }
 (** A module as its users see it. *)
 
-val world : Unit_store.t -> world
+val world : Unit_store.t -> opaque:string list -> world
+val opaque_met : world -> string list
 val index : world -> Compiled_unit.t -> t
 val unit_of : t -> Compiled_unit.t
 val inside : t -> scope

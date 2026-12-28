@@ -3,6 +3,7 @@ type t =
   | Bool of bool
   | Int of Safe_int.t
   | String of string
+  | Opaque of string
   | List of t list
   | Constructor of { type_name : string; name : string }
   | Tagged of { type_name : string; name : string; arguments : t list }
@@ -14,6 +15,7 @@ let rec to_ocaml = function
   | Bool b -> string_of_bool b
   | Int n -> string_of_int (n :> int)
   | String text -> Printf.sprintf "%S" text
+  | Opaque name -> "<" ^ name ^ ">"
   | List values -> "[" ^ String.concat "; " (List.map to_ocaml values) ^ "]"
   | Constructor { name; _ } | Tagged { name; arguments = []; _ } -> name
   | Tagged { name; arguments = [ argument ]; _ } ->
@@ -34,6 +36,7 @@ let rec to_json = function
   | Bool b -> `Bool b
   | Int n -> `Int (n :> int)
   | String text -> `String text
+  | Opaque _ as value -> `String (to_ocaml value)
   | List values -> `List (List.map to_json values)
   | Constructor { name; _ } | Tagged { name; arguments = []; _ } -> `String name
   | Tagged { name; arguments; _ } ->

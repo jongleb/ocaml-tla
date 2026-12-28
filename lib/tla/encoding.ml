@@ -12,6 +12,7 @@ let field_names fields =
 
 let tag ~type_name name = Names.sanitize type_name ^ "." ^ Names.sanitize name
 let unit_tag = "unit"
+let opaque_tag = "opaque"
 
 let escape text =
   let encode = function
@@ -44,6 +45,7 @@ let rec value : Value.t -> Syntax.t = function
   | Bool b -> Truth b
   | Int n -> Integer (n :> int)
   | String text -> Text (escape text)
+  | Opaque _ -> Text opaque_tag
   | List values -> Sequence (List.map value values)
   | Constructor { type_name; name } -> Text (tag ~type_name name)
   | Tagged { type_name; name; arguments } ->
@@ -104,6 +106,8 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
       Option.fold ~none:(mismatch ())
         ~some:(fun text -> Ok (Value.String text))
         (unescape text)
+  | (Float | Opaque _), `String text when String.equal text opaque_tag ->
+      Ok (Opaque (Ty.to_string ty))
   | List ty, `List items ->
       let* values = all (List.map (fun item -> (ty, item)) items) in
       Ok (Value.List values)
@@ -125,7 +129,7 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
       else
         let* values = all found in
         Ok (Value.Record (List.combine (List.map fst fields) values))
-  | ( ( Unit | Bool | Int | String | List _ | Variant _ | Sum _ | Option _
-      | Tuple _ | Record _ ),
+  | ( ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _
+      | Sum _ | Option _ | Tuple _ | Record _ ),
       _ ) ->
       mismatch ()

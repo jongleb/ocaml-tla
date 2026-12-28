@@ -4,10 +4,12 @@ type pattern =
   | Wildcard
   | Bind of binder
   | Boolean of bool
+  | Integer of Safe_int.t
   | Nullary of { type_name : string; name : string }
   | Tagged of { type_name : string; name : string; arguments : pattern list }
   | Components of pattern list
   | Fields of Ty.record * (string * pattern) list
+  | Either of pattern * pattern
 
 type comparison =
   | Less

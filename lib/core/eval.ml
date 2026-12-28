@@ -16,6 +16,11 @@ let rec bind pattern value env =
   | Bind { id; _ }, _ -> Some (Bindings.add id value env)
   | Boolean expected, Bool actual ->
       if Bool.equal expected actual then Some env else None
+  | Integer expected, Int actual -> if expected = actual then Some env else None
+  | Either (first, second), _ -> (
+      match bind first value env with
+      | Some env -> Some env
+      | None -> bind second value env)
   | Nullary { name; _ }, Constructor actual ->
       if String.equal name actual.name then Some env else None
   | Tagged { name; arguments; _ }, Tagged actual ->
@@ -25,7 +30,8 @@ let rec bind pattern value env =
   | Fields (_, fields), Record values ->
       all (List.map snd fields)
         (List.map (fun (name, _) -> List.assoc name values) fields)
-  | (Boolean _ | Nullary _ | Tagged _ | Components _ | Fields _), _ ->
+  | (Boolean _ | Integer _ | Nullary _ | Tagged _ | Components _ | Fields _), _
+    ->
       ill_typed "pattern does not fit its value"
 
 let rec call functions id arguments =

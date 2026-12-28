@@ -106,11 +106,21 @@ let of_model (model : Model.t) =
     | Unit | Bool | Int | Variant _ | Sum _ | Option _ | Tuple _ ->
         Names.sanitize name
   in
+  let conjunction a b = Infix ("/\\", a, b) in
+  let all_of = function
+    | [] -> Truth true
+    | first :: others -> List.fold_left conjunction first others
+  in
   let rec tests (pattern : Expr.pattern) value =
     match pattern with
     | Wildcard | Bind _ -> []
     | Boolean true -> [ value ]
     | Boolean false -> [ Prefix ("~", value) ]
+    | Integer n -> [ Infix ("=", value, Encoding.value (Int n)) ]
+    | Either (first, second) -> (
+        match (tests first value, tests second value) with
+        | [], _ | _, [] -> []
+        | first, second -> [ Infix ("\\/", all_of first, all_of second) ])
     | Nullary { type_name; name } ->
         [ Infix ("=", value, Text (Encoding.tag ~type_name name)) ]
     | Tagged { type_name; name; arguments } ->
@@ -120,7 +130,16 @@ let of_model (model : Model.t) =
     | Fields (record, fields) -> members tests record fields value
   and bound (pattern : Expr.pattern) value =
     match pattern with
-    | Wildcard | Boolean _ | Nullary _ -> []
+    | Wildcard | Boolean _ | Integer _ | Nullary _ -> []
+    | Either (first, second) -> (
+        match tests first value with
+        | [] -> bound first value
+        | matches ->
+            let others = bound second value in
+            List.map
+              (fun (name, value) ->
+                (name, If (all_of matches, value, List.assoc name others)))
+              (bound first value))
     | Bind b -> [ (binder b, value) ]
     | Tagged { arguments; _ } -> components ~from:2 bound arguments value
     | Components patterns -> components ~from:1 bound patterns value
@@ -158,8 +177,8 @@ let of_model (model : Model.t) =
                   let rest () = destructure bindings values in
                   match (pattern : Expr.pattern) with
                   | Bind b -> binding [ (binder b, value) ] (rest ())
-                  | Wildcard | Boolean _ | Nullary _ -> rest ()
-                  | Tagged _ | Components _ | Fields _ ->
+                  | Wildcard | Boolean _ | Integer _ | Nullary _ -> rest ()
+                  | Either _ | Tagged _ | Components _ | Fields _ ->
                       named "m" value (fun value ->
                           binding (bound pattern value) (rest ())))
               | _ -> translate body
@@ -184,14 +203,9 @@ let of_model (model : Model.t) =
                       in
                       match (tests pattern value, rest) with
                       | [], _ | _, [] -> body
-                      | first :: others, _ :: _ ->
-                          let condition =
-                            List.fold_left
-                              (fun all test -> Infix ("/\\", all, test))
-                              first others
-                          in
+                      | matches, _ :: _ ->
                           branches body (choose rest) (fun yes no ->
-                              If (condition, yes, no)))
+                              If (all_of matches, yes, no)))
                 in
                 choose cases))
     | Construct { type_name; name; arguments } ->
@@ -317,7 +331,6 @@ let of_model (model : Model.t) =
       Tracked
     else Absent
   in
-  let conjunction a b = Infix ("/\\", a, b) in
   let assign name value = Infix ("=", Name name, value) in
   let fault_is name value =
     match fault_variable with

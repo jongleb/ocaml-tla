@@ -81,9 +81,38 @@ let rec refutable (pattern : Typedtree.pattern) =
         ~some:(fun tuple -> all (Compat.components tuple))
         (Compat.tuple_pattern pattern)
   | Tpat_record (fields, _) -> all (List.map (fun (_, _, p) -> p) fields)
-  | Tpat_construct (_, { cstr_consts; cstr_nonconsts; _ }, patterns, _)
-    when cstr_consts + cstr_nonconsts = 1 ->
-      all patterns
+  | Tpat_construct _ | Tpat_or _ -> (
+      let rec alternatives (pattern : Typedtree.pattern) =
+        match pattern.pat_desc with
+        | Tpat_or (first, second, _) -> alternatives first @ alternatives second
+        | _ -> [ pattern ]
+      in
+      let covered (pattern : Typedtree.pattern) =
+        match pattern.pat_desc with
+        | Tpat_construct
+            (_, { cstr_name; cstr_consts; cstr_nonconsts; _ }, patterns, _) -> (
+            match all patterns with
+            | `Irrefutable -> `One_of (cstr_name, cstr_consts + cstr_nonconsts)
+            | `Refutable -> `Nothing)
+        | Tpat_or _ -> `Nothing
+        | _ -> (
+            match refutable pattern with
+            | `Irrefutable -> `Everything
+            | `Refutable -> `Nothing)
+      in
+      let leaves = List.map covered (alternatives pattern) in
+      let constructors =
+        List.sort_uniq compare
+          (List.filter_map
+             (function
+               | `One_of constructor -> Some constructor
+               | `Everything | `Nothing -> None)
+             leaves)
+      in
+      match constructors with
+      | _ when List.mem `Everything leaves -> `Irrefutable
+      | (_, count) :: _ when List.length constructors = count -> `Irrefutable
+      | _ -> `Refutable)
   | _ -> `Refutable
 
 let fail env location code message =
@@ -113,6 +142,14 @@ let site t env kind location : Site.t =
   t.sites <- site :: t.sites;
   site
 
+let literal env location n =
+  match Safe_int.of_int n with
+  | Some n -> n
+  | None ->
+      fail env location "literal_out_of_range"
+        (Printf.sprintf "%d is outside %d..%d" n Safe_int.minimum
+           Safe_int.maximum)
+
 let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
   let unsupported what =
     fail env source.pat_loc "unsupported_pattern"
@@ -132,7 +169,11 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
   let ty = lower_type env source.pat_loc source.pat_type in
   match (Pattern_name.of_pattern source, source.pat_desc, ty) with
   | Some id, _, _ ->
-      let binder = fresh t (Ident.name id) in
+      let binder =
+        match Locals.find_opt (Ident.unique_name id) env.locals with
+        | Some bound_by_the_other_side -> bound_by_the_other_side
+        | None -> fresh t (Ident.name id)
+      in
       ( { env with locals = Locals.add (Ident.unique_name id) binder env.locals },
         Bind binder )
   | None, Tpat_any, _ -> (env, Wildcard)
@@ -162,8 +203,12 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
       let env, patterns = several env (List.map snd fields) in
       (env, Fields (record, List.combine (List.map fst fields) patterns))
   | None, Tpat_alias _, _ -> unsupported "alias"
-  | None, Tpat_or _, _ -> unsupported "or"
-  | None, Tpat_constant _, _ -> unsupported "constant"
+  | None, Tpat_or (first, second, _), _ ->
+      let env, first = pattern t env first in
+      let env, second = pattern t env second in
+      (env, Either (first, second))
+  | None, Tpat_constant (Const_int n), Int ->
+      (env, Integer (literal env source.pat_loc n))
   | _ -> unsupported "these"
 
 let rec lower t env (source : Typedtree.expression) : Expr.t =
@@ -198,13 +243,8 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
     List.map (case t env) sources
   in
   match source.exp_desc with
-  | Texp_constant (Const_int n) -> (
-      match Safe_int.of_int n with
-      | Some n -> build (Constant (Int n))
-      | None ->
-          fail env location "literal_out_of_range"
-            (Printf.sprintf "%d is outside %d..%d" n Safe_int.minimum
-               Safe_int.maximum))
+  | Texp_constant (Const_int n) ->
+      build (Constant (Int (literal env location n)))
   | Texp_constant _ ->
       unsupported "only integer literals are supported; this one is"
   | Texp_ident (path, _, _) -> (
@@ -338,17 +378,18 @@ and case : type k. t -> env -> k Typedtree.case -> Expr.pattern * Expr.t =
     (fun (guard : Typedtree.expression) ->
       fail env guard.exp_loc "unsupported_pattern" "guards are not supported")
     source.c_guard;
-  let value_pattern : type k. k Typedtree.general_pattern -> env * Expr.pattern
-      =
-   fun source ->
+  let rec value_pattern : type k.
+      env -> k Typedtree.general_pattern -> env * Expr.pattern =
+   fun env source ->
     match source.pat_desc with
     | Tpat_value value -> pattern t env (value :> Typedtree.pattern)
     | Tpat_exception _ ->
         fail env source.pat_loc "unsupported_pattern"
           "exception patterns are not supported"
-    | Tpat_or _ ->
-        fail env source.pat_loc "unsupported_pattern"
-          "or patterns are not supported"
+    | Tpat_or (first, second, _) ->
+        let env, first = value_pattern env first in
+        let env, second = value_pattern env second in
+        (env, Either (first, second))
     | Tpat_any -> pattern t env { source with pat_desc = Tpat_any }
     | Tpat_var _ as pat_desc -> pattern t env { source with pat_desc }
     | Tpat_alias _ as pat_desc -> pattern t env { source with pat_desc }
@@ -360,7 +401,7 @@ and case : type k. t -> env -> k Typedtree.case -> Expr.pattern * Expr.t =
     | Tpat_array _ as pat_desc -> pattern t env { source with pat_desc }
     | Tpat_lazy _ as pat_desc -> pattern t env { source with pat_desc }
   in
-  let inner, lowered = value_pattern source.c_lhs in
+  let inner, lowered = value_pattern env source.c_lhs in
   (lowered, lower t inner source.c_rhs)
 
 and apply t env source callee arguments =
@@ -483,8 +524,8 @@ and define t env location (binding : Program.binding) instance_type =
           let env, lowered = pattern t env source in
           match lowered with
           | Bind binder -> (env, (binder, None))
-          | Wildcard | Boolean _ | Nullary _ | Tagged _ | Components _
-          | Fields _ ->
+          | Wildcard | Boolean _ | Integer _ | Nullary _ | Either _ | Tagged _
+          | Components _ | Fields _ ->
               let binder = fresh t "argument" in
               let ty = lower_type env source.pat_loc source.pat_type in
               let value : Expr.t =

@@ -246,12 +246,17 @@ let unsupported =
       "type k = X | Y\nlet keep s (k : k) = match k with X -> { n = s.n }";
     case "partial let" "[partial_match]"
       "let keep s = let true = s.n = 0 in { n = s.n }";
-    case "constant patterns" "[unsupported_pattern]"
-      "let keep s = match s.n with 0 -> s | _ -> s";
+    case "constant patterns outside the range" "[literal_out_of_range]"
+      "let keep s = match s.n with 1_000_001 -> s | _ -> s";
+    case "partial let over alternatives" "[partial_match]"
+      "type k = X of int | Y of int | Z\n\
+       let keep s = let (X n | Y n) = X s.n in { n }";
+    case "partial let over constants" "[partial_match]"
+      "let keep s = let (0 | 1) = s.n in s";
     case "guards" "[unsupported_pattern]"
       "let keep s = match s.n = 0 with b when b -> s | _ -> s";
-    case "or patterns" "[unsupported_pattern]"
-      "let keep s = match s.n = 0 with true | false -> s";
+    case "or patterns over exceptions" "[unsupported_pattern]"
+      "let keep s = match s.n with 0 | exception Not_found -> s | _ -> s";
     case "strings" "[unsupported_type]"
       "let keep s = let _ = \"x\" in { n = s.n }";
     case "ordering on variants" "ordering is supported on int only"

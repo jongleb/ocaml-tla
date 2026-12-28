@@ -192,7 +192,18 @@ let payload_model seed =
     if depth = 0 then pick (string_of_int (below (cap + 1)) :: "s.a" :: names)
     else
       let part names = integer (depth - 1) names in
-      match below 4 with
+      match below 6 with
+      | 4 ->
+          Printf.sprintf
+            "(match s.event with Count n | Both (_, n) -> %s | Quiet -> %s)"
+            (part ("n" :: names))
+            (part names)
+      | 5 ->
+          Printf.sprintf
+            "(match (s.a, s.last) with (%d, _) | (_, (None | Some %d)) -> %s | \
+             (x, Some y) -> %s)"
+            (below 2) (below 3) (part names)
+            (part ("x" :: "y" :: names))
       | 0 -> Printf.sprintf "(%s + %s)" (part names) (part names)
       | 1 -> Printf.sprintf "(%s - %s)" (part names) (part names)
       | 2 ->

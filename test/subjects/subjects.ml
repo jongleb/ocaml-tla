@@ -114,6 +114,27 @@ let mixed_payloads =
             (nested s.nested));
     }
 
+let alternatives =
+  let open Semantics.Alternatives in
+  let integer n = if n < 0 then Printf.sprintf "(%d)" n else string_of_int n in
+  let side = function
+    | Left (n, on) -> Printf.sprintf "Left (%d, %b)" n on
+    | Right (on, n) -> Printf.sprintf "Right (%b, %d)" on n
+  in
+  semantics "Alternatives"
+    {
+      Native.init;
+      actions = [ ("next", next); ("close", close) ];
+      properties = [ (property "Alternatives.bounded", bounded) ];
+      show =
+        (function
+        | Empty -> "Empty"
+        | Closed -> "Closed"
+        | One s -> Printf.sprintf "One (%s)" (side s)
+        | Many (s, n) ->
+            Printf.sprintf "Many (%s, %s)" (side s) (option integer n));
+    }
+
 let products =
   let open Semantics.Products in
   let color = function Red -> "Red" | Green -> "Green" in
@@ -315,6 +336,7 @@ let all =
         };
     orders;
     mixed_payloads;
+    alternatives;
     semantics "Options"
       Semantics.Options.
         {

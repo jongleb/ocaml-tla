@@ -166,3 +166,28 @@ module Options = struct
 
   let[@tla.invariant] small (s : t) = get 0 s < 3
 end
+
+module Alternatives = struct
+  type side = Left of int * bool | Right of bool * int
+  type t = Empty | One of side | Many of side * int option | Closed
+
+  let init = Empty
+  let amount (Left (n, _) | Right (_, n)) = n
+
+  let next s =
+    match s with
+    | Empty | Many (_, (None | Some 0)) -> One (Left (2, true))
+    | One (Left (n, true) | Right (true, n)) -> Many (Right (false, n), Some (n - 1))
+    | One (Left (n, false)) -> Many (Left (n, false), None)
+    | Many ((Left (n, on) | Right (on, n)), Some (1 | -1)) ->
+        let (Left (m, _) | Right (_, m)) = Right (on, n + 1) in
+        if on || m = 3 then One (Right (true, m - 3)) else Closed
+    | Many (side, Some _) -> One (Left (amount side, false))
+    | One _ | Closed -> s
+
+  let close s = match s with One (Left (2, _)) | Closed -> Closed | _ -> s
+
+  let[@tla.invariant] bounded = function
+    | Empty | Closed -> true
+    | One side | Many (side, _) -> amount side < 3
+end

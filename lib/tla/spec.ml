@@ -1,0 +1,571 @@
+open Ocaml_tla_core
+
+type check = Holds of Model.property | Evaluates of Model.property | No_fault
+type fault_variable = Tracked | Absent
+
+type t = {
+  model : Model.t;
+  tla : string;
+  cfg : string;
+  map : Yojson.Safe.t;
+  actions : (string * Model.action) list;
+  checks : (string * check) list;
+  fault_variable : fault_variable;
+}
+
+(** Code for an expression. [Checked] code yields <<"ok", v>> or <<"fault",
+    tag>>. *)
+type code = Pure of Syntax.t | Checked of Syntax.t
+
+(** Whether calling a function can fail. *)
+type totality = Total | Partial
+
+let no_fault = "none"
+
+let of_model (model : Model.t) =
+  let open Syntax in
+  let names = Names.create () in
+  let reserve text = Names.fresh names text in
+  let state = reserve "s" and fault = reserve "fault" in
+  let ok = reserve "Ok" and failed = reserve "Fault" in
+  let ranged = reserve "InRange" and merge = reserve "Merge" in
+  let range_faults = reserve "RangeFaults" in
+  let init = reserve "Init" and next = reserve "Next" in
+  let operators = Hashtbl.create 16 in
+  let binders = Hashtbl.create 64 in
+  let binder (b : Expr.binder) =
+    match Hashtbl.find_opt binders b.id with
+    | Some name -> name
+    | None ->
+        let name = reserve ("v_" ^ b.name) in
+        Hashtbl.replace binders b.id name;
+        name
+  in
+  let succeeded result = Infix ("=", Item (result, 1), Text "ok") in
+  let as_checked = function
+    | Checked code -> code
+    | Pure value -> Apply (ok, [ value ])
+  in
+  let branches a b make =
+    match (a, b) with
+    | Pure a, Pure b -> Pure (make a b)
+    | (Pure _ | Checked _), _ -> Checked (make (as_checked a) (as_checked b))
+  in
+  let simple = function
+    | Name _ | Integer _ | Text _ | Truth _ -> `Simple
+    | _ -> `Compound
+  in
+  let named label value body =
+    match simple value with
+    | `Simple -> body value
+    | `Compound ->
+        let name = reserve label in
+        let wrap = function
+          | Pure code -> Pure (Let ([ (name, value) ], code))
+          | Checked code -> Checked (Let ([ (name, value) ], code))
+        in
+        wrap (body (Name name))
+  in
+  let siblings codes body =
+    let results =
+      List.map
+        (function
+          | Pure value -> (value, None)
+          | Checked code ->
+              let name = reserve "r" in
+              (Item (Name name, 2), Some (name, code)))
+        codes
+    in
+    let values = List.map fst results in
+    match List.filter_map snd results with
+    | [] -> body values
+    | (first, _) :: rest as definitions ->
+        let merged =
+          List.fold_left
+            (fun merged (name, _) -> Apply (merge, [ merged; Name name ]))
+            (Name first) rest
+        in
+        let guarded combined =
+          If (succeeded combined, as_checked (body values), combined)
+        in
+        Checked
+          (Let
+             ( definitions,
+               match merged with
+               | Name _ -> guarded merged
+               | _ ->
+                   let name = reserve "r" in
+                   Let ([ (name, merged) ], guarded (Name name)) ))
+  in
+  let field_name (record : Ty.record) name =
+    List.assoc name (Encoding.field_names (List.map fst record.fields))
+  in
+  let record_field (expr : Expr.t) name =
+    match expr.ty with
+    | Record record -> field_name record name
+    | Unit | Bool | Int | Variant _ | Tuple _ -> Names.sanitize name
+  in
+  let rec tests (pattern : Expr.pattern) value =
+    match pattern with
+    | Wildcard | Bind _ -> []
+    | Boolean true -> [ value ]
+    | Boolean false -> [ Prefix ("~", value) ]
+    | Nullary { type_name; name } ->
+        [ Infix ("=", value, Text (Encoding.tag ~type_name name)) ]
+    | Components patterns -> components tests patterns value
+    | Fields (record, fields) -> members tests record fields value
+  and bound (pattern : Expr.pattern) value =
+    match pattern with
+    | Wildcard | Boolean _ | Nullary _ -> []
+    | Bind b -> [ (binder b, value) ]
+    | Components patterns -> components bound patterns value
+    | Fields (record, fields) -> members bound record fields value
+  and components :
+      'a. (Expr.pattern -> Syntax.t -> 'a list) -> _ -> _ -> 'a list =
+   fun visit patterns value ->
+    List.concat (List.mapi (fun i p -> visit p (Item (value, i + 1))) patterns)
+  and members :
+      'a. (Expr.pattern -> Syntax.t -> 'a list) -> _ -> _ -> _ -> 'a list =
+   fun visit record fields value ->
+    List.concat_map
+      (fun (name, p) -> visit p (Member (value, field_name record name)))
+      fields
+  in
+  let binding definitions body =
+    match (definitions, body) with
+    | [], _ -> body
+    | _, Pure code -> Pure (Let (definitions, code))
+    | _, Checked code -> Checked (Let (definitions, code))
+  in
+  let rec translate (expr : Expr.t) =
+    match expr.desc with
+    | Constant value -> Pure (Encoding.value value)
+    | Variable b -> Pure (Name (binder b))
+    | Let (bindings, body) ->
+        siblings
+          (List.map (fun (_, value) -> translate value) bindings)
+          (fun values ->
+            let rec destructure bindings values =
+              match (bindings, values) with
+              | (pattern, _) :: bindings, value :: values -> (
+                  let rest () = destructure bindings values in
+                  match (pattern : Expr.pattern) with
+                  | Bind b -> binding [ (binder b, value) ] (rest ())
+                  | Wildcard | Boolean _ | Nullary _ -> rest ()
+                  | Components _ | Fields _ ->
+                      named "m" value (fun value ->
+                          binding (bound pattern value) (rest ())))
+              | _ -> translate body
+            in
+            destructure bindings values)
+    | If (condition, yes, no) ->
+        siblings
+          [ translate condition ]
+          (fun values ->
+            branches (translate yes) (translate no) (fun yes no ->
+                If (List.hd values, yes, no)))
+    | Match (scrutinee, cases) ->
+        siblings
+          [ translate scrutinee ]
+          (fun values ->
+            named "m" (List.hd values) (fun value ->
+                let rec choose = function
+                  | [] -> Pure (Text "unreachable")
+                  | (pattern, body) :: rest -> (
+                      let body =
+                        binding (bound pattern value) (translate body)
+                      in
+                      match (tests pattern value, rest) with
+                      | [], _ | _, [] -> body
+                      | first :: others, _ :: _ ->
+                          let condition =
+                            List.fold_left
+                              (fun all test -> Infix ("/\\", all, test))
+                              first others
+                          in
+                          branches body (choose rest) (fun yes no ->
+                              If (condition, yes, no)))
+                in
+                choose cases))
+    | Tuple exprs ->
+        siblings (List.map translate exprs) (fun values ->
+            Pure (Sequence values))
+    | Record fields ->
+        siblings
+          (List.map (fun (_, value) -> translate value) fields)
+          (fun values ->
+            let name (field, _) = record_field expr field in
+            Pure (Record (List.combine (List.map name fields) values)))
+    | Update (base, updates) ->
+        siblings
+          (translate base
+          :: List.map (fun (_, value) -> translate value) updates)
+          (fun values ->
+            let name (field, _) = record_field expr field in
+            named "m" (List.hd values) (fun base ->
+                Pure
+                  (Except
+                     ( base,
+                       List.combine (List.map name updates) (List.tl values) ))))
+    | Field (record, name) ->
+        siblings
+          [ translate record ]
+          (fun values ->
+            Pure (Member (List.hd values, record_field record name)))
+    | Add (site, a, b) -> arithmetic "+" site a b
+    | Subtract (site, a, b) -> arithmetic "-" site a b
+    | Negate operand ->
+        siblings
+          [ translate operand ]
+          (fun values -> Pure (Prefix ("-", List.hd values)))
+    | Compare (comparison, a, b) ->
+        let operator =
+          match comparison with
+          | Less -> "<"
+          | Less_equal -> "<="
+          | Greater -> ">"
+          | Greater_equal -> ">="
+          | Equal -> "="
+          | Different -> "#"
+        in
+        infix operator a b (fun result -> Pure result)
+    | Not operand ->
+        siblings
+          [ translate operand ]
+          (fun values -> Pure (Prefix ("~", List.hd values)))
+    | And (a, b) ->
+        siblings
+          [ translate a ]
+          (fun values ->
+            branches (translate b) (Pure (Truth false)) (fun yes no ->
+                If (List.hd values, yes, no)))
+    | Or (a, b) ->
+        siblings
+          [ translate a ]
+          (fun values ->
+            branches (Pure (Truth true)) (translate b) (fun yes no ->
+                If (List.hd values, yes, no)))
+    | Call (id, arguments) ->
+        let operator, totality = Hashtbl.find operators id in
+        siblings (List.map translate arguments) (fun values ->
+            let call = Apply (operator, values) in
+            match totality with Total -> Pure call | Partial -> Checked call)
+    | Assert (site, condition) ->
+        siblings
+          [ translate condition ]
+          (fun values ->
+            Checked
+              (If
+                 ( List.hd values,
+                   Apply (ok, [ Encoding.value Unit ]),
+                   Apply (failed, [ Text site.tag ]) )))
+    | Fail site -> Checked (Apply (failed, [ Text site.tag ]))
+  and infix operator a b body =
+    siblings
+      [ translate a; translate b ]
+      (fun values -> body (Infix (operator, List.hd values, List.nth values 1)))
+  and arithmetic operator (site : Site.t) a b =
+    infix operator a b (fun result ->
+        named "n" result (fun n ->
+            Checked
+              (If
+                 ( Apply (ranged, [ n ]),
+                   Apply (ok, [ n ]),
+                   Apply (failed, [ Text site.tag ]) ))))
+  in
+  let define ppf name parameters body =
+    Format.fprintf ppf "@[<v 2>%s ==@ %a@]@.@."
+      (match parameters with
+      | [] -> name
+      | parameters -> name ^ "(" ^ String.concat ", " parameters ^ ")")
+      print body
+  in
+  let buffer = Buffer.create 4096 in
+  let ppf = Format.formatter_of_buffer buffer in
+  Format.pp_set_geometry ppf ~max_indent:90 ~margin:110;
+  List.iter
+    (fun (func : Model.func) ->
+      let operator = reserve ("Fn_" ^ func.id) in
+      let parameters = List.map binder func.params in
+      let code, totality =
+        match translate func.body with
+        | Pure code -> (code, Total)
+        | Checked code -> (code, Partial)
+      in
+      Hashtbl.replace operators func.id (operator, totality);
+      define ppf operator parameters code)
+    model.functions;
+  let totality func = snd (Hashtbl.find operators func) in
+  let call func arguments =
+    Apply (fst (Hashtbl.find operators func), arguments)
+  in
+  let entry_points =
+    model.init :: List.map (fun (a : Model.action) -> a.func) model.actions
+  in
+  let fault_variable =
+    if List.exists (fun func -> totality func = Partial) entry_points then
+      Tracked
+    else Absent
+  in
+  let conjunction a b = Infix ("/\\", a, b) in
+  let assign name value = Infix ("=", Name name, value) in
+  let fault_is name value =
+    match fault_variable with
+    | Tracked -> fun rest -> conjunction rest (assign name value)
+    | Absent -> Fun.id
+  in
+  let outcome func arguments ~state ~fault ~otherwise =
+    match totality func with
+    | Total ->
+        fault_is fault (Text no_fault) (assign state (call func arguments))
+    | Partial ->
+        let r = reserve "r" in
+        let result = Name r in
+        Let
+          ( [ (r, call func arguments) ],
+            If
+              ( succeeded result,
+                fault_is fault (Text no_fault) (assign state (Item (result, 2))),
+                fault_is fault (Item (result, 2)) (assign state otherwise) ) )
+  in
+  define ppf init []
+    (outcome model.init [] ~state ~fault ~otherwise:(Text "no_state"));
+  let running body =
+    match fault_variable with
+    | Tracked -> conjunction (assign fault (Text no_fault)) body
+    | Absent -> body
+  in
+  let actions =
+    List.map
+      (fun (action : Model.action) ->
+        let operator = reserve ("Act_" ^ action.name) in
+        let parameters =
+          List.map
+            (fun (p : Model.parameter) -> reserve ("p_" ^ p.name))
+            action.parameters
+        in
+        define ppf operator parameters
+          (running
+             (outcome action.func
+                (Name state :: List.map (fun name -> Name name) parameters)
+                ~state:(state ^ "'") ~fault:(fault ^ "'")
+                ~otherwise:(Name state)));
+        (operator, action))
+      model.actions
+  in
+  let step (operator, (action : Model.action)) =
+    match action.parameters with
+    | [] -> Name operator
+    | parameters ->
+        let bounds =
+          List.map
+            (fun (p : Model.parameter) ->
+              (reserve ("p_" ^ p.name), Set (List.map Encoding.value p.domain)))
+            parameters
+        in
+        Exists
+          ( bounds,
+            Apply (operator, List.map (fun (name, _) -> Name name) bounds) )
+  in
+  (match List.map step actions with
+  | [] -> define ppf next [] (Truth false)
+  | first :: rest ->
+      define ppf next []
+        (List.fold_left (fun all step -> Infix ("\\/", all, step)) first rest));
+  let guarded body =
+    match fault_variable with
+    | Tracked -> If (assign fault (Text no_fault), body, Truth true)
+    | Absent -> body
+  in
+  let property_checks (property : Model.property) =
+    let result = call property.func [ Name state ] in
+    let holds = reserve ("Inv_" ^ property.name) in
+    match totality property.func with
+    | Total ->
+        define ppf holds [] (guarded result);
+        [ (holds, Holds property) ]
+    | Partial ->
+        let r = reserve "r" in
+        define ppf holds []
+          (guarded
+             (Let
+                ( [ (r, result) ],
+                  If (succeeded (Name r), Item (Name r, 2), Truth true) )));
+        let evaluates = reserve ("Def_" ^ property.name) in
+        define ppf evaluates [] (guarded (succeeded result));
+        [ (holds, Holds property); (evaluates, Evaluates property) ]
+  in
+  let checks = List.concat_map property_checks model.properties in
+  let checks =
+    match fault_variable with
+    | Absent -> checks
+    | Tracked ->
+        let name = reserve "NoFault" in
+        define ppf name [] (assign fault (Text no_fault));
+        checks @ [ (name, No_fault) ]
+  in
+  Format.pp_print_flush ppf ();
+  let header = Buffer.create 1024 in
+  let ppf = Format.formatter_of_buffer header in
+  Format.fprintf ppf
+    "---- MODULE Model ----@.EXTENDS Integers@.VARIABLES %s@.@."
+    (match fault_variable with
+    | Tracked -> state ^ ", " ^ fault
+    | Absent -> state);
+  let a = Name "a" and b = Name "b" and v = Name "v" in
+  define ppf ok [ "v" ] (Sequence [ Text "ok"; v ]);
+  define ppf failed [ "v" ] (Sequence [ Text "fault"; v ]);
+  define ppf ranged [ "v" ]
+    (conjunction
+       (Infix (">=", v, Integer Safe_int.minimum))
+       (Infix ("<=", v, Integer Safe_int.maximum)));
+  define ppf range_faults []
+    (Set
+       (List.filter_map
+          (fun (site : Site.t) ->
+            match site.kind with
+            | Range -> Some (Text site.tag)
+            | Assertion -> None)
+          model.sites));
+  let is_range x = Infix ("\\in", Item (x, 2), Name range_faults) in
+  define ppf merge [ "a"; "b" ]
+    (If
+       ( succeeded a,
+         b,
+         If
+           ( succeeded b,
+             a,
+             If
+               ( conjunction (is_range a) (is_range b),
+                 a,
+                 Apply (failed, [ Text Fault.unordered_tag ]) ) ) ));
+  Format.pp_print_flush ppf ();
+  let cfg =
+    String.concat ""
+      ([ "INIT "; init; "\nNEXT "; next; "\n" ]
+      @ List.map (fun (name, _) -> "INVARIANT " ^ name ^ "\n") checks
+      @ [ "CHECK_DEADLOCK FALSE\n" ])
+  in
+  let map =
+    let text value = `String value in
+    let rec type_map (ty : Ty.t) : Yojson.Safe.t =
+      let named kind name details =
+        `Assoc ([ ("kind", text kind); ("name", text name) ] @ details)
+      in
+      match ty with
+      | Unit | Bool | Int -> `Assoc [ ("kind", text (Ty.to_string ty)) ]
+      | Tuple types ->
+          `Assoc
+            [
+              ("kind", text "tuple");
+              ("components", `List (List.map type_map types));
+            ]
+      | Variant { variant_name = type_name; constructors = first, rest; _ } ->
+          named "variant" type_name
+            [
+              ( "constructors",
+                `Assoc
+                  (List.map
+                     (fun name -> (Encoding.tag ~type_name name, text name))
+                     (first :: rest)) );
+            ]
+      | Record ({ record_name; fields; _ } as record) ->
+          named "record" record_name
+            [
+              ( "fields",
+                `Assoc
+                  (List.map
+                     (fun (name, ty) ->
+                       ( field_name record name,
+                         `Assoc [ ("name", text name); ("type", type_map ty) ]
+                       ))
+                     fields) );
+            ]
+    in
+    let action (operator, (action : Model.action)) =
+      ( operator,
+        `Assoc
+          [
+            ("name", text action.name);
+            ("function", text action.func);
+            ("source", Span.to_json action.span);
+            ( "parameters",
+              `List
+                (List.map
+                   (fun (p : Model.parameter) ->
+                     `Assoc
+                       [
+                         ("name", text p.name);
+                         ("type", type_map p.ty);
+                         ("values", `List (List.map Value.to_json p.domain));
+                       ])
+                   action.parameters) );
+          ] )
+    in
+    let check (operator, check) =
+      let of_property kind (p : Model.property) =
+        `Assoc
+          [
+            ("kind", text kind);
+            ("name", text p.name);
+            ("source", Span.to_json p.span);
+          ]
+      in
+      ( operator,
+        match check with
+        | Holds p -> of_property "invariant" p
+        | Evaluates p -> of_property "invariant_evaluates" p
+        | No_fault -> `Assoc [ ("kind", text "no_fault") ] )
+    in
+    let site (site : Site.t) =
+      ( site.tag,
+        `Assoc
+          [
+            ( "kind",
+              text
+                (match site.kind with
+                | Assertion -> "assertion"
+                | Range -> "range") );
+            ("function", text site.owner);
+            ("source", Span.to_json site.span);
+          ] )
+    in
+    let func (f : Model.func) =
+      ( fst (Hashtbl.find operators f.id),
+        `Assoc [ ("name", text f.id); ("source", Span.to_json f.span) ] )
+    in
+    `Assoc
+      [
+        ("generator", text "ocaml-tla");
+        ("schema_version", `Int 1);
+        ("root", text model.root);
+        ( "variables",
+          `Assoc
+            (( state,
+               `Assoc [ ("role", text "state"); ("type", type_map model.state) ]
+             )
+            ::
+            (match fault_variable with
+            | Tracked -> [ (fault, `Assoc [ ("role", text "fault") ]) ]
+            | Absent -> [])) );
+        ( "init",
+          `Assoc
+            [
+              ("function", text model.init);
+              ("source", Span.to_json model.init_span);
+            ] );
+        ("functions", `Assoc (List.map func model.functions));
+        ("actions", `Assoc (List.map action actions));
+        ("properties", `Assoc (List.map check checks));
+        ("errors", `Assoc (List.map site model.sites));
+      ]
+  in
+  {
+    model;
+    tla = Buffer.contents header ^ Buffer.contents buffer ^ "====\n";
+    cfg;
+    map;
+    actions;
+    checks;
+    fault_variable;
+  }

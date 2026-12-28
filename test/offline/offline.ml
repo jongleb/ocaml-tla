@@ -1,0 +1,844 @@
+open Test_support
+
+let context = Unix.realpath Sys.argv.(2)
+
+let lowered (s : Subjects.t) =
+  let (Subject (name, native)) = s.native in
+  Suite.test ("lowered transitions match native: " ^ name) (fun () ->
+      let native = Native.explore native in
+      let model =
+        Lowered.load
+          ~artifact:(Filename.concat context s.artifact)
+          ?policy:s.policy s.module_name
+      in
+      let lowered = Lowered.explore model in
+      if native.states <> lowered.states then
+        Suite.fail "states differ: native %d, lowered %d"
+          (List.length native.states)
+          (List.length lowered.states);
+      if native.edges <> lowered.edges then
+        List.iter
+          (fun (from, call, target) ->
+            if not (List.mem (from, call, target) lowered.edges) then
+              Suite.fail "missing transition %s --%s--> %s" from call target)
+          native.edges;
+      if native.edges <> lowered.edges then
+        Suite.fail "extra lowered transitions";
+      if native.ending <> lowered.ending then Suite.fail "endings differ")
+
+type expectation = {
+  files : (string * string) list;
+  command : string list;
+  code : int;
+  says : string list;
+}
+(** Files compiled for one test and what one command must answer. *)
+
+let answers title { files; command; code; says } =
+  Suite.test title (fun () ->
+      Cli.within (fun directory ->
+          Cli.compile directory files;
+          let result = Cli.run ~directory command in
+          if result.code <> code then
+            Suite.fail "expected exit %d, got %d\n%s%s" code result.code
+              result.stdout result.stderr;
+          List.iter (fun part -> Suite.contains result.stdout ~part) says))
+
+let emit = [ "emit"; "m.cmt"; "--out-dir"; "out" ]
+
+let rejects ?(command = emit) title source says =
+  answers title
+    {
+      files = [ ("m.ml", source) ];
+      command;
+      code = 2;
+      says = "INVALID MODEL" :: says;
+    }
+
+let accepts ?(command = emit) title source says =
+  answers title { files = [ ("m.ml", source) ]; command; code = 0; says }
+
+let start = "type t = { n : int }\nlet init = { n = 0 }\n"
+let property = "\nlet[@tla.invariant] ok s = s.n >= 0\n"
+
+(** A complete model around one action. *)
+let around action = start ^ action ^ property
+
+let wallet withdraw =
+  Printf.sprintf
+    "module Wallet = struct\n\
+     type t = { balance : int }\n\
+     let init = { balance = 100 }\n\
+     let withdraw s amount = if s.balance < amount then s else { balance = \
+     s.balance - amount }\n\
+     %s\n\
+     let[@tla.invariant] ok s = s.balance >= 0\n\
+     end"
+    withdraw
+
+let emit_wallet = emit @ [ "--module"; "Wallet" ]
+
+let domains =
+  [
+    rejects ~command:emit_wallet "T03 missing int domain" (wallet "")
+      [ "[missing_domain]"; "Wallet.withdraw"; "amount" ];
+    rejects ~command:emit_wallet "T03 empty domain"
+      (wallet "[@@tla.domain (\"amount\", [])]")
+      [ "[empty_domain]"; "amount" ];
+    rejects ~command:emit_wallet "T03 unknown parameter"
+      (wallet "[@@tla.domain (\"amuont\", [1])]")
+      [ "[unknown_parameter]"; "amuont"; "it has amount" ];
+    rejects ~command:emit_wallet "T03 malformed payload"
+      (wallet "[@@tla.domain (\"amount\", [1 + 1])]")
+      [ "[malformed_attribute]" ];
+    rejects ~command:emit_wallet "T11 domain outside the range"
+      (wallet "[@@tla.domain (\"amount\", [1_000_001])]")
+      [ "[literal_out_of_range]"; "1000001" ];
+    rejects
+      ~command:(emit_wallet @ [ "--domain"; "withdraw.amount=5" ])
+      "domain given twice"
+      (wallet "[@@tla.domain (\"amount\", [1])]")
+      [ "[conflicting_domains]" ];
+    rejects
+      ~command:
+        (emit_wallet
+        @ [ "--domain"; "withdraw.amount=5"; "--domain"; "deposit.x=1" ])
+      "unused override" (wallet "")
+      [ "[unused_domain]"; "deposit.x" ];
+    accepts
+      ~command:(emit_wallet @ [ "--domain"; "withdraw.amount=5,-3,5" ])
+      "override from the command line, deduplicated" (wallet "")
+      [ "amount:int in {5, -3}" ];
+    rejects "T03 excessive product"
+      (around
+         "type f = { a : bool; b : bool; c : bool; d : bool; e : bool }\n\
+          let set s (_ : f) (_ : f) (_ : f) : t = s")
+      [ "[domain_too_large]"; "32 * 32 * 32 = 32768" ];
+    rejects "int inside a product parameter"
+      (around "let set (s : t) (p : int * bool) : t = let _ = p in s")
+      [ "[missing_domain]"; "int * bool" ];
+    accepts
+      ~command:[ "inspect"; "m.cmt"; "--module"; "Wallet" ]
+      "inspect shows a missing domain" (wallet "")
+      [ "amount:int without a domain"; "[missing_domain]" ];
+  ]
+
+let discovery =
+  [
+    rejects "T10 no property"
+      (start ^ "let keep s = { n = s.n }")
+      [ "[no_properties]"; "--invariant" ];
+    rejects "T10 no action" (start ^ property) [ "[no_actions]" ];
+    accepts ~command:[ "inspect"; "m.cmt" ] "inspect works without properties"
+      (start ^ "let keep s = { n = s.n }")
+      [ "action     keep" ];
+    accepts "T10 an assertion is enough"
+      (start ^ "let keep s = assert (s.n = 0); s")
+      [ "assertion  M.keep" ];
+    rejects "T10 misspelled attribute"
+      (start ^ "let keep s = { n = s.n }\nlet[@tla.invarient] ok s = s.n = 0")
+      [ "[unsupported_attribute]"; "m.ml:4:"; "tla.invarient" ];
+    rejects "T10 conflicting roles"
+      (start ^ "let[@tla.invariant] [@tla.action] ok s = s.n = 0")
+      [ "[conflicting_attributes]" ];
+    rejects "T10 repeated role"
+      (around "let[@tla.action] [@tla.action] keep s = { n = s.n }")
+      [ "[conflicting_attributes]" ];
+    rejects "attribute on an expression"
+      (around "let keep s = { n = (s.n [@tla.ignore]) }")
+      [ "[unsupported_attribute]" ];
+    accepts "unrelated attributes are respected"
+      (around "let[@inline] keep s = { n = s.n } [@@ocaml.doc \"text\"]")
+      [];
+    rejects "payload on a marker"
+      (around "let[@tla.action 1] keep s = { n = s.n }")
+      [ "[malformed_attribute]" ];
+    rejects "marked action with the wrong type"
+      (around "let[@tla.action] get s = s.n")
+      [ "[invalid_action]"; "a query" ];
+    rejects "state in second position"
+      (around
+         "let keep s = { n = s.n }\n\
+          let add (k : int) (s : t) : t = let _ = k in s")
+      [ "[ambiguous_action]"; "add"; "[@tla.ignore]" ];
+    accepts "ignoring an ambiguous function"
+      (around
+         "let keep s = { n = s.n }\n\
+          let[@tla.ignore] add (k : int) (s : t) : t = let _ = k in s")
+      [ "excluded   add: ignored" ];
+    accepts "states inside other types are reported"
+      (around "let keep s = { n = s.n }\nlet pop s = (s, s.n)")
+      [ "[export_not_checked]"; "pop" ];
+    rejects "labeled state parameter"
+      (around "let keep ~s = { n = s.n }")
+      [ "[unsupported_parameter]"; "wrapper" ];
+    rejects "unsupported parameter"
+      (around "let add s (x : float) = ignore x; { n = s.n }")
+      [ "[unsupported_parameter]"; "float" ];
+    accepts "explicit state and init"
+      "type[@tla.state] state = { n : int }\n\
+       type t = string\n\
+       let[@tla.init] initial = { n = 0 }\n\
+       let init s = { n = s.n }\n\
+       let[@tla.invariant] ok s = s.n = 0"
+      [ "state      M.state"; "init       M.initial"; "action     init" ];
+    rejects "two marked states"
+      "type[@tla.state] a = A\ntype[@tla.state] b = B\nlet init = A"
+      [ "[ambiguous_state]"; "a, b" ];
+    rejects "wrong init type" "type t = A\nlet init = 3\nlet keep A = A"
+      [ "[invalid_init]" ];
+    rejects "T05 an invariant with the wrong type"
+      (around "let keep s = { n = s.n }\nlet[@tla.invariant] n s = s.n")
+      [ "[invalid_invariant]"; "M.t -> bool" ];
+    rejects "several marked roots"
+      "module[@tla.model] A = struct end\nmodule[@tla.model] B = struct end"
+      [ "[ambiguous_root]"; "A, B" ];
+    rejects
+      ~command:(emit @ [ "--module"; "Nope" ])
+      "unknown module" start
+      [ "[unknown_module]"; "Nope" ];
+    accepts
+      ~command:(emit @ [ "--module"; "A.B" ])
+      "T06 a nested root"
+      ("module A = struct let init = 1 module B = struct\n"
+      ^ around "let keep s = { n = s.n }"
+      ^ "end end\nmodule B = struct type t = string end")
+      [ "EMITTED  M.A.B" ];
+    accepts "invariants outside the root are reported"
+      (around "let keep s = { n = s.n }"
+      ^ "module Other = struct let[@tla.invariant] lost (s : t) = s.n = 1 end")
+      [ "[invariant_not_checked]" ];
+    accepts "T06 the last of repeated names wins"
+      (around "let keep (s : t) = ignore s; 1\nlet keep s = { n = s.n }")
+      [ "action     keep" ];
+  ]
+
+let unsupported =
+  let case name code body =
+    rejects ("T08 rejected: " ^ name) (around body) [ code ]
+  in
+  [
+    accepts "T08 unreachable input and output is harmless"
+      (around "let log () = print_endline \"x\"\nlet keep s = { n = s.n }")
+      [];
+    rejects "T08 reachable input and output, with its call chain"
+      (around
+         "let log n = print_int n; n\n\
+          let twice n = log (log n)\n\
+          let keep s = { n = twice s.n }")
+      [ "print_int"; "call chain: M.keep -> M.twice -> M.log" ];
+    rejects "T08 ignored code is still translated when called"
+      (around "let[@tla.ignore] slow s = { n = s.n * 2 }\nlet keep s = slow s")
+      [ "Stdlib.(*)"; "M.keep -> M.slow" ];
+    case "recursion" "[recursion]"
+      "let rec down n = if n = 0 then 0 else down (n - 1)\n\
+       let keep s = { n = down s.n }";
+    case "mutual recursion" "M.a -> M.b -> M.a"
+      "let rec a n = b n and b n = a n\nlet keep s = { n = a s.n }";
+    case "references" "[unsupported"
+      "let keep s = let r = ref s.n in { n = !r }";
+    case "partial match" "[partial_match]"
+      "type k = X | Y\nlet keep s (k : k) = match k with X -> { n = s.n }";
+    case "partial let" "[partial_match]"
+      "let keep s = let true = s.n = 0 in { n = s.n }";
+    case "constant patterns" "[unsupported_pattern]"
+      "let keep s = match s.n with 0 -> s | _ -> s";
+    case "guards" "[unsupported_pattern]"
+      "let keep s = match s.n = 0 with b when b -> s | _ -> s";
+    case "or patterns" "[unsupported_pattern]"
+      "let keep s = match s.n = 0 with true | false -> s";
+    case "strings" "[unsupported_type]"
+      "let keep s = let _ = \"x\" in { n = s.n }";
+    case "ordering on variants" "ordering is supported on int only"
+      "let keep s = if true < false then s else { n = s.n }";
+    case "partial application" "[unsupported_"
+      "let add a b = a + b\nlet keep s = let f = add 1 in { n = f s.n }";
+    case "local functions" "local functions"
+      "let keep s = let f x = x in { n = f s.n }";
+    case "exceptions" "[unsupported_call]"
+      "let keep s = if s.n = 0 then raise Exit else { n = s.n }";
+    case "handlers" "exception handlers"
+      "let keep s = try { n = s.n } with Not_found -> s";
+    case "literals out of range" "[literal_out_of_range]"
+      "let keep s = { n = s.n + 1_000_001 }";
+    case "physical equality" "Stdlib.(==)"
+      "let keep s = if s == s then s else { n = s.n }";
+    rejects "T08 mutable state"
+      "type t = { mutable n : int }\nlet init = { n = 0 }"
+      [ "[unsupported_state]"; "M.t.n is mutable" ];
+    rejects "T08 payload variants" "type t = A of int | B\nlet init = B"
+      [ "M.t.A carries a payload" ];
+    rejects "T08 eager output"
+      (around "let keep s = { n = s.n }\nlet () = print_endline \"x\"")
+      [ "[unsafe_initialization]"; "print_endline" ];
+    rejects "T08 eager allocation of mutable state"
+      (around "let keep s = { n = s.n }\nlet table = ref 0")
+      [ "[unsafe_initialization]" ];
+    rejects "T08 a failing assertion at startup"
+      (around "let keep s = { n = s.n }\nlet () = assert (1 = 2)")
+      [ "[unsafe_initialization]"; "an assertion fails" ];
+    rejects "T08 functor application at startup"
+      (around "let keep s = { n = s.n }\nmodule S = Set.Make (Int)")
+      [ "[unsafe_initialization]"; "functor" ];
+    accepts "harmless constants at startup"
+      (around
+         "let keep s = { n = s.n }\n\
+          let name = \"x\"\n\
+          let rates = [ 1.5; 2. ]\n\
+          let limit = 3 + 4\n\
+          let () = assert (limit = 7)")
+      [];
+    answers "disabled assertions"
+      {
+        files = [ ("m.ml", start ^ "let keep s = assert (s.n = 0); s") ];
+        command = [ "emit"; "m.cmt" ];
+        code = 0;
+        says = [];
+      };
+    Suite.test "T10 assertions compiled away are rejected" (fun () ->
+        Cli.within (fun directory ->
+            Cli.compile ~flags:[ "-noassert" ] directory
+              [ ("m.ml", start ^ "let keep s = assert (s.n = 0); s") ];
+            let result = Cli.run ~directory emit in
+            if result.code <> 2 then Suite.fail "exit %d" result.code;
+            Suite.contains result.stdout ~part:"[assertions_disabled]"));
+  ]
+
+let bank_interface =
+  "type t\n\
+   val init : t\n\
+   val balance : t -> int\n\
+   val is_empty : t -> bool\n\
+   val spend : t -> t\n"
+
+let bank_source =
+  "type t = { balance : int }\n\
+   let init = { balance = 10 }\n\
+   let balance s = s.balance\n\
+   let is_empty s = s.balance = 0\n\
+   let step = 5\n\
+   let less s = { balance = s.balance - step }\n\
+   let spend s = if s.balance > 0 then less s else s\n"
+
+let bank_files = [ ("bank.mli", bank_interface); ("bank.ml", bank_source) ]
+
+let units =
+  let policy source = bank_files @ [ ("policy.ml", source) ] in
+  let checked = [ "emit"; "bank.cmt"; "--invariant"; "Policy.ok" ] in
+  [
+    answers "T05 interfaces hide helpers but not their code"
+      {
+        files = bank_files;
+        command = [ "inspect"; "bank.cmt" ];
+        code = 0;
+        says =
+          [ "action     spend"; "is_empty: a query"; "uses       Bank.less" ];
+      };
+    Suite.test "T05 a hidden helper is not an action" (fun () ->
+        Cli.within (fun directory ->
+            Cli.compile directory bank_files;
+            let result =
+              Cli.run ~directory [ "inspect"; "bank.cmt"; "--json" ]
+            in
+            match Cli.json result "model" with
+            | `Assoc fields -> (
+                match List.assoc "actions" fields with
+                | `List [ `Assoc action ] ->
+                    if List.assoc "name" action <> `String "spend" then
+                      Suite.fail "wrong action"
+                | _ -> Suite.fail "expected one action")
+            | _ -> Suite.fail "no model"));
+    answers "T04 external policy"
+      {
+        files = policy "let ok s = Bank.balance s >= 0";
+        command = checked;
+        code = 0;
+        says = [ "invariant  Policy.ok" ];
+      };
+    answers "T05 policy over the wrong type"
+      {
+        files = policy "let ok n = n >= 0";
+        command = checked;
+        code = 2;
+        says = [ "[invalid_invariant]"; "Bank.t -> bool" ];
+      };
+    answers "T06 a lookalike record from another module"
+      {
+        files =
+          bank_files
+          @ [
+              ("other.ml", "type t = { balance : int }");
+              ("policy.ml", "let ok (s : Other.t) = s.balance >= 0");
+            ];
+        command = checked;
+        code = 2;
+        says = [ "[invalid_invariant]"; "Other.t" ];
+      };
+    answers "an abstract int does not make int functions actions"
+      {
+        files =
+          [
+            ( "m.mli",
+              "type t\nval init : t\nval up : t -> t\nval double : int -> int"
+            );
+            ( "m.ml",
+              "type t = int\nlet init = 0\nlet up x = x\nlet double x = x + x"
+            );
+          ];
+        command = [ "inspect"; "m.cmt" ];
+        code = 0;
+        says = [ "action     up"; "excluded   double: does not use the state" ];
+      };
+    answers "T06 aliases of modules, types and functions"
+      {
+        files =
+          bank_files
+          @ [
+              ( "m.ml",
+                "module B = Bank\n\
+                 type t = B.t\n\
+                 let init = B.init\n\
+                 let pay = B.spend\n\
+                 let[@tla.invariant] ok s = B.balance s > 0" );
+            ];
+        command = emit;
+        code = 0;
+        says = [ "state      Bank.t"; "action     pay" ];
+      };
+    answers "T06 a constrained submodule exports only its signature"
+      {
+        files =
+          [
+            ( "m.ml",
+              "module type S = sig type t val init : t val go : t -> t end\n\
+               module[@tla.model] A : S = struct\n\
+               type t = X | Y\n\
+               let init = X\n\
+               let secret X = Y [@@warning \"-8\"]\n\
+               let go s = s\n\
+               let[@tla.invariant] ok s = s = X\n\
+               end" );
+          ];
+        command = [ "inspect"; "m.cmt" ];
+        code = 0;
+        says = [ "action     go  "; "invariant  M.A.ok" ];
+      };
+    answers "attributes in interfaces are refused"
+      {
+        files =
+          [
+            ("m.mli", "type t = A\nval init : t\nval go : t -> t [@@tla.action]");
+            ("m.ml", "type t = A\nlet init = A\nlet go A = A");
+          ];
+        command = [ "inspect"; "m.cmt" ];
+        code = 2;
+        says = [ "[unsupported_attribute]"; "not the interface" ];
+      };
+    Suite.test "T12 a dependency compiled against another interface" (fun () ->
+        Cli.within (fun directory ->
+            Cli.compile directory (policy "let ok s = Bank.balance s >= 0");
+            Cli.compile directory
+              [
+                ("bank.mli", bank_interface ^ "val step : int");
+                ("bank.ml", bank_source);
+              ];
+            let result = Cli.run ~directory checked in
+            if result.code <> 2 then Suite.fail "exit %d" result.code;
+            Suite.contains result.stdout ~part:"[inconsistent_artifacts]"));
+    Suite.test "T12 stale source" (fun () ->
+        Cli.within (fun directory ->
+            Cli.compile directory bank_files;
+            Cli.write directory "bank.ml" (bank_source ^ "let more = 1");
+            let result = Cli.run ~directory [ "inspect"; "bank.cmt" ] in
+            if result.code <> 2 then Suite.fail "exit %d" result.code;
+            Suite.contains result.stdout ~part:"[stale_artifact]"));
+    Suite.test "T12 ambiguous, missing and unreadable artifacts" (fun () ->
+        Cli.within (fun directory ->
+            let inside = Filename.concat directory in
+            Cli.compile directory (bank_files @ [ ("user.ml", "include Bank") ]);
+            Cli.write directory "copy/bank.cmt"
+              (In_channel.with_open_bin (inside "bank.cmt") In_channel.input_all);
+            Cli.write directory "broken.cmt" "not an artifact";
+            Cli.write directory "short.cmt"
+              (In_channel.with_open_bin (inside "bank.cmt") (fun channel ->
+                   Option.get (In_channel.really_input_string channel 200)));
+            let expect arguments part =
+              let result = Cli.run ~directory arguments in
+              if result.code <> 2 then
+                Suite.fail "exit %d for %s" result.code part;
+              Suite.contains result.stdout ~part
+            in
+            expect
+              [ "inspect"; "user.cmt"; "-I"; "copy" ]
+              "[ambiguous_artifact]";
+            expect [ "inspect"; "none.cmt" ] "[missing_artifact]";
+            expect [ "inspect"; "broken.cmt" ] "[incompatible_artifact]";
+            expect [ "inspect"; "short.cmt" ] "_artifact]";
+            expect [ "inspect"; "bank.cmti" ] "[unsupported_input]"));
+  ]
+
+let project files body =
+  Cli.within (fun directory ->
+      Cli.write directory "dune-project" "(lang dune 3.17)";
+      List.iter
+        (fun (file, contents) -> Cli.write directory file contents)
+        files;
+      body directory)
+
+let workspace =
+  let library = "(library (name shop))" in
+  let wrapped =
+    [
+      ("shop/dune", library);
+      ("shop/bank.mli", bank_interface);
+      ("shop/bank.ml", bank_source);
+      ("checks/dune", "(library (name checks) (libraries shop))");
+      ("checks/bank.ml", "let twin = 1");
+      ("checks/policy.ml", "let ok s = Shop.Bank.balance s >= 0");
+    ]
+  in
+  let run directory arguments code parts =
+    let result = Cli.run ~directory arguments in
+    if result.code <> code then
+      Suite.fail "expected exit %d, got %d\n%s%s" code result.code result.stdout
+        result.stderr;
+    List.iter (fun part -> Suite.contains result.stdout ~part) parts
+  in
+  [
+    Suite.test "T12 wrapped libraries and equal file names" (fun () ->
+        project wrapped (fun directory ->
+            run directory
+              [ "emit"; "shop/bank.ml"; "--invariant"; "Policy.ok" ]
+              0
+              [ "EMITTED  Shop.Bank"; "invariant  Checks.Policy.ok" ];
+            run directory [ "inspect"; "checks/bank.ml" ] 2 [ "Checks.Bank" ];
+            run directory
+              [ "emit"; "shop/bank.ml"; "--invariant"; "Bank.ok" ]
+              2 [ "is ambiguous" ];
+            run directory
+              [ "emit"; "shop/bank.ml"; "--invariant"; "Checks.Policy.ok" ]
+              0 [ "Checks.Policy.ok" ]));
+    Suite.test "T12 a changed dependency body changes the next result"
+      (fun () ->
+        project
+          (wrapped
+          @ [
+              ( "checks/model.ml",
+                "include Shop.Bank\nlet[@tla.invariant] ok s = balance s >= 0"
+              );
+            ])
+          (fun directory ->
+            let model () =
+              run directory
+                [ "emit"; "checks/model.ml"; "--out-dir"; "out" ]
+                0 [];
+              In_channel.with_open_bin
+                (Filename.concat directory "out/Model.tla")
+                In_channel.input_all
+            in
+            let before = model () in
+            Suite.contains before ~part:"Fn_Shop_Bank_step ==\n  5";
+            Cli.write directory "shop/bank.ml"
+              (Str.global_replace
+                 (Str.regexp_string "step = 5")
+                 "step = 7" bank_source);
+            Suite.contains (model ()) ~part:"Fn_Shop_Bank_step ==\n  7"));
+    Suite.test "a build error is reported" (fun () ->
+        project (("shop/bad.ml", "let x : int = true") :: wrapped)
+          (fun directory ->
+            run directory [ "inspect"; "shop/bad.ml" ] 2 [ "[dune_failed]" ];
+            run directory [ "inspect"; "shop/bank.ml" ] 0 [ "MODEL  Shop.Bank" ]));
+    Suite.test "sources outside a project" (fun () ->
+        Cli.within (fun directory ->
+            Cli.write directory "m.ml" start;
+            run directory [ "inspect"; "m.ml" ] 2 [ "[no_dune_project]" ]));
+  ]
+
+let output =
+  let source = around "let up s = if s.n < 3 then { n = s.n + 1 } else s" in
+  let with_module body =
+    Cli.within (fun directory ->
+        Cli.compile directory [ ("m.ml", source) ];
+        body directory)
+  in
+  let read directory file =
+    In_channel.with_open_bin
+      (Filename.concat directory file)
+      In_channel.input_all
+  in
+  let expect directory arguments code =
+    let result = Cli.run ~directory arguments in
+    if result.code <> code then
+      Suite.fail "expected exit %d, got %d\n%s%s" code result.code result.stdout
+        result.stderr;
+    result
+  in
+  [
+    Suite.test "emission is deterministic and complete" (fun () ->
+        with_module (fun directory ->
+            ignore (expect directory [ "emit"; "m.cmt"; "--out-dir"; "a" ] 0);
+            ignore (expect directory [ "emit"; "m.cmt"; "--out-dir"; "b" ] 0);
+            List.iter
+              (fun file ->
+                Suite.equal file
+                  ~expected:(read directory ("a/" ^ file))
+                  (read directory ("b/" ^ file)))
+              [ "Model.tla"; "Model.cfg"; "Model.map.json" ];
+            Suite.contains
+              (read directory "a/Model.map.json")
+              ~part:"\"Act_up\"";
+            Suite.contains
+              (read directory "a/Model.map.json")
+              ~part:"\"range_1\""));
+    Suite.test "emit replaces only its own files" (fun () ->
+        with_module (fun directory ->
+            ignore (expect directory [ "emit"; "m.cmt"; "--out-dir"; "a" ] 0);
+            ignore (expect directory [ "emit"; "m.cmt"; "--out-dir"; "a" ] 0);
+            Cli.write directory "mine/Model.tla" "precious";
+            let result =
+              expect directory [ "emit"; "m.cmt"; "--out-dir"; "mine" ] 2
+            in
+            Suite.contains result.stdout ~part:"[output_exists]";
+            Suite.equal "kept file" ~expected:"precious"
+              (read directory "mine/Model.tla")));
+    Suite.test "the source decides fields, names and transitions" (fun () ->
+        Cli.within (fun directory ->
+            Cli.compile directory
+              [
+                ( "m.ml",
+                  "type t = { apples : bool }\n\
+                   let init = { apples = true }\n\
+                   let eat s = { apples = false && s.apples }\n\
+                   let[@tla.invariant] fed s = s.apples" );
+              ];
+            ignore (expect directory [ "emit"; "m.cmt"; "--out-dir"; "a" ] 0);
+            Suite.contains
+              (read directory "a/Model.tla")
+              ~part:"apples |-> TRUE";
+            Suite.contains (read directory "a/Model.cfg") ~part:"Inv_M_fed"));
+    Suite.test "command line errors exit with 2" (fun () ->
+        with_module (fun directory ->
+            List.iter
+              (fun arguments ->
+                let result = expect directory arguments 2 in
+                Suite.equal "stdout" ~expected:"" result.stdout)
+              [
+                [ "check" ];
+                [ "nonsense" ];
+                [ "check"; "m.cmt"; "--timeout"; "0" ];
+                [ "check"; "m.cmt"; "--domain"; "up=1" ];
+              ];
+            ignore (expect directory [ "check"; "--help=plain" ] 0)));
+    Suite.test "JSON always has every field" (fun () ->
+        with_module (fun directory ->
+            List.iter
+              (fun (arguments, code, status) ->
+                let result = expect directory (arguments @ [ "--json" ]) code in
+                (match Yojson.Safe.from_string result.stdout with
+                | `Assoc fields ->
+                    Suite.equal "fields"
+                      ~expected:
+                        "schema_version status model assumptions diagnostics \
+                         stats property trace"
+                      (String.concat " " (List.map fst fields))
+                | _ -> Suite.fail "not an object");
+                if Cli.json result "status" <> `String status then
+                  Suite.fail "expected status %s" status;
+                if Cli.json result "trace" <> `List [] then Suite.fail "trace";
+                if Cli.json result "property" <> `Null then
+                  Suite.fail "property")
+              [
+                ([ "inspect"; "m.cmt" ], 0, "inspected");
+                ([ "emit"; "m.cmt" ], 0, "emitted");
+                ([ "inspect"; "none.cmt" ], 2, "invalid_model");
+                ([ "check"; "m.cmt"; "--tlc-jar"; "none.jar" ], 3, "tool_error");
+              ]));
+  ]
+
+type impostor = {
+  script : string;
+  trace : string option;
+  expected : int;
+  message : string;
+}
+(** What a stand-in for java does. *)
+
+let backend =
+  let source = around "let up s = if s.n < 3 then { n = s.n + 1 } else s" in
+  let message code severity body =
+    Printf.sprintf "@!@!@STARTMSG %d:%d @!@!@\n%s\n@!@!@ENDMSG %d @!@!@\n" code
+      severity body code
+  in
+  let statistics =
+    message 2199 0
+      "5 states generated, 4 distinct states found, 0 states left on queue."
+  in
+  let finished = message 2186 0 "Finished in 1ms" in
+  let success =
+    message 2193 0 "Model checking completed." ^ statistics ^ finished
+  in
+  let violated =
+    message 2110 1 "Invariant Inv_M_ok is violated." ^ statistics ^ finished
+  in
+  let print text code =
+    Printf.sprintf "cat <<'EOF'\n%sEOF\nexit %d" text code
+  in
+  let state index fault n =
+    Printf.sprintf "[%d,{\"fault\":\"%s\",\"s\":{\"n\":%s}}]" index fault n
+  in
+  let trace states =
+    let edge a b = Printf.sprintf "[%s,{\"name\":\"Act_up\"},%s]" a b in
+    let rec edges = function
+      | a :: (b :: _ as rest) -> edge a b :: edges rest
+      | [ _ ] | [] -> []
+    in
+    Printf.sprintf "{\"counterexample\":{\"state\":[%s],\"action\":[%s]}}"
+      (String.concat "," states)
+      (String.concat "," (edges states))
+  in
+  let case title { script; trace; expected; message } =
+    Suite.test ("T13 " ^ title) (fun () ->
+        Cli.within (fun directory ->
+            Cli.compile directory [ ("m.ml", source) ];
+            Option.iter (Cli.write directory "trace") trace;
+            Cli.write directory "bin/java"
+              (Printf.sprintf
+                 "#!/bin/sh\nif [ -f %s ]; then cp %s trace.json; fi\n%s\n"
+                 (Filename.quote (Filename.concat directory "trace"))
+                 (Filename.quote (Filename.concat directory "trace"))
+                 script);
+            Unix.chmod (Filename.concat directory "bin/java") 0o755;
+            Cli.write directory "fake.jar" "";
+            let result =
+              Cli.run ~directory
+                ~environment:
+                  [ ("PATH", Filename.concat directory "bin:/bin:/usr/bin") ]
+                [ "check"; "m.cmt"; "--tlc-jar"; "fake.jar"; "--timeout"; "10" ]
+            in
+            if result.code <> expected then
+              Suite.fail "expected exit %d, got %d\n%s" expected result.code
+                result.stdout;
+            Suite.contains result.stdout ~part:message))
+  in
+  let broken ?trace script message = { script; trace; expected = 3; message } in
+  [
+    case "the stand-in itself can succeed"
+      {
+        script = print success 0;
+        trace = None;
+        expected = 0;
+        message = "4 distinct";
+      };
+    case "silent success" (broken "exit 0" "[backend_failed]");
+    case "success text without statistics"
+      (broken
+         (print (message 2193 0 "Model checking completed." ^ finished) 0)
+         "[backend_failed]");
+    case "success with work left"
+      (broken
+         (print
+            (message 2193 0 "ok"
+            ^ message 2199 0
+                "5 states generated, 4 distinct states found, 1 states left on \
+                 queue."
+            ^ finished)
+            0)
+         "[backend_failed]");
+    case "success with a failing status"
+      (broken (print success 1) "[backend_failed]");
+    case "conflicting messages"
+      (broken (print (success ^ violated) 12) "[backend_failed]");
+    case "truncated output"
+      (broken (print (success ^ "@!@!@STARTMSG 2110:1 @!@!@\nInv") 0) "cut off");
+    case "bad jar"
+      (broken "echo 'Invalid or corrupt jarfile' >&2; exit 1" "corrupt jarfile");
+    case "rejected specification"
+      (broken
+         (print
+            (message 3002 1 "Parsing or semantic analysis failed." ^ finished)
+            150)
+         "Parsing or semantic analysis failed");
+    case "resource exhaustion"
+      {
+        script = print (message 1001 1 "out of memory" ^ finished) 1;
+        trace = None;
+        expected = 4;
+        message = "[resources_exhausted]";
+      };
+    case "violation without a trace"
+      (broken (print violated 12) "without a trace");
+    case "broken JSON"
+      (broken ~trace:"{\"counter" (print violated 12) "not valid JSON");
+    case "a witness that violates nothing"
+      (broken ~trace:(trace [ state 1 "none" "0" ]) (print violated 12) "holds");
+    case "a tampered transition"
+      (broken
+         ~trace:(trace [ state 1 "none" "0"; state 2 "none" "-5" ])
+         (print violated 12) "cannot reproduce step 1");
+    case "a tampered initial state"
+      (broken
+         ~trace:(trace [ state 1 "none" "-1" ])
+         (print violated 12) "initial state");
+    case "a trace with a missing transition"
+      (broken
+         ~trace:"{\"counterexample\":{\"state\":[[1,{}],[2,{}]],\"action\":[]}}"
+         (print violated 12) "TLC trace");
+    case "an invented fault"
+      (broken
+         ~trace:(trace [ state 1 "none" "0"; state 2 "range_1" "0" ])
+         (print
+            (message 2110 1 "Invariant NoFault is violated."
+            ^ statistics ^ finished)
+            12)
+         "cannot reproduce step 1");
+    case "an unknown invariant"
+      (broken
+         ~trace:(trace [ state 1 "none" "0" ])
+         (print
+            (message 2110 1 "Invariant Other is violated."
+            ^ statistics ^ finished)
+            12)
+         "unknown invariant");
+    Suite.test "T13 missing java" (fun () ->
+        Cli.within (fun directory ->
+            Cli.compile directory [ ("m.ml", source) ];
+            Cli.write directory "fake.jar" "";
+            let result =
+              Cli.run ~directory
+                ~environment:[ ("PATH", Filename.concat directory "empty") ]
+                [ "check"; "m.cmt"; "--tlc-jar"; "fake.jar" ]
+            in
+            if result.code <> 3 then Suite.fail "exit %d" result.code;
+            Suite.contains result.stdout ~part:"java"));
+    Suite.test "T11 a stuck process is stopped and reaped" (fun () ->
+        Cli.within (fun directory ->
+            Cli.compile directory [ ("m.ml", source) ];
+            Cli.write directory "bin/java"
+              (Printf.sprintf "#!/bin/sh\necho $$ > %s\nexec sleep 60\n"
+                 (Filename.quote (Filename.concat directory "pid")));
+            Unix.chmod (Filename.concat directory "bin/java") 0o755;
+            Cli.write directory "fake.jar" "";
+            let result =
+              Cli.run ~directory
+                ~environment:
+                  [ ("PATH", Filename.concat directory "bin:/bin:/usr/bin") ]
+                [ "check"; "m.cmt"; "--tlc-jar"; "fake.jar"; "--timeout"; "3" ]
+            in
+            if result.code <> 4 then Suite.fail "exit %d" result.code;
+            Suite.contains result.stdout ~part:"[timeout]";
+            let pid =
+              int_of_string
+                (String.trim
+                   (In_channel.with_open_bin
+                      (Filename.concat directory "pid")
+                      In_channel.input_all))
+            in
+            match Unix.kill pid 0 with
+            | () -> Suite.fail "process %d is still alive" pid
+            | exception Unix.Unix_error (ESRCH, _, _) -> ()));
+  ]
+
+let () =
+  Suite.run ~jobs:6
+    (List.map lowered Subjects.all
+    @ domains @ discovery @ unsupported @ units @ workspace @ output @ backend)

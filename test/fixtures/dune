@@ -1,0 +1,5 @@
+(library
+ (name test_fixtures)
+ (wrapped false)
+ (flags
+  (:standard -w -a)))

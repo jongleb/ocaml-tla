@@ -1,0 +1,157 @@
+exception Ill_typed of string
+
+module Bindings = Map.Make (Int)
+
+let ill_typed message = raise (Ill_typed message)
+
+let rec bind pattern value env =
+  let all patterns values =
+    List.fold_left2
+      (fun env pattern value ->
+        Option.bind env (fun env -> bind pattern value env))
+      (Some env) patterns values
+  in
+  match ((pattern : Expr.pattern), (value : Value.t)) with
+  | Wildcard, _ -> Some env
+  | Bind { id; _ }, _ -> Some (Bindings.add id value env)
+  | Boolean expected, Bool actual ->
+      if Bool.equal expected actual then Some env else None
+  | Nullary { name; _ }, Constructor actual ->
+      if String.equal name actual.name then Some env else None
+  | Components patterns, Tuple values -> all patterns values
+  | Fields (_, fields), Record values ->
+      all (List.map snd fields)
+        (List.map (fun (name, _) -> List.assoc name values) fields)
+  | (Boolean _ | Nullary _ | Components _ | Fields _), _ ->
+      ill_typed "pattern does not fit its value"
+
+let rec call functions id arguments =
+  let func =
+    match
+      List.find_opt (fun (f : Model.func) -> String.equal f.id id) functions
+    with
+    | Some func -> func
+    | None -> ill_typed ("unknown function " ^ id)
+  in
+  let env =
+    List.fold_left2
+      (fun env (binder : Expr.binder) value -> Bindings.add binder.id value env)
+      Bindings.empty func.params arguments
+  in
+  eval functions env func.body
+
+and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
+  let ( let* ) = Result.bind in
+  let truth expr =
+    let* value = eval functions env expr in
+    match value with
+    | Bool b -> Ok b
+    | Unit | Int _ | Constructor _ | Tuple _ | Record _ ->
+        ill_typed "expected a boolean"
+  in
+  let siblings exprs =
+    List.fold_right
+      (fun result rest ->
+        match (result, rest) with
+        | Ok value, Ok values -> Ok (value :: values)
+        | Error fault, Error other -> Error (Fault.merge fault other)
+        | Error fault, Ok _ | Ok _, Error fault -> Error fault)
+      (List.map (eval functions env) exprs)
+      (Ok [])
+  in
+  let integers a b combine =
+    let* values = siblings [ a; b ] in
+    match values with
+    | [ Int a; Int b ] -> combine a b
+    | _ -> ill_typed "expected two integers"
+  in
+  let arithmetic (site : Site.t) operation a b =
+    integers a b (fun a b ->
+        Option.fold ~none:(Error (Fault.At site))
+          ~some:(fun n -> Ok (Value.Int n))
+          (operation a b))
+  in
+  match expr.desc with
+  | Constant value -> Ok value
+  | Variable { id; _ } -> Ok (Bindings.find id env)
+  | Let (bindings, body) ->
+      let* values = siblings (List.map snd bindings) in
+      let env =
+        List.fold_left2
+          (fun env (pattern, _) value ->
+            match bind pattern value env with
+            | Some env -> env
+            | None -> ill_typed "refutable let")
+          env bindings values
+      in
+      eval functions env body
+  | If (condition, yes, no) ->
+      let* condition = truth condition in
+      eval functions env (if condition then yes else no)
+  | Match (scrutinee, cases) ->
+      let* value = eval functions env scrutinee in
+      let matching (pattern, body) =
+        Option.map (fun env -> (env, body)) (bind pattern value env)
+      in
+      let env, body =
+        match List.find_map matching cases with
+        | Some selected -> selected
+        | None -> ill_typed "partial match"
+      in
+      eval functions env body
+  | Tuple exprs ->
+      Result.map (fun values -> Value.Tuple values) (siblings exprs)
+  | Record fields ->
+      Result.map
+        (fun values -> Value.Record (List.combine (List.map fst fields) values))
+        (siblings (List.map snd fields))
+  | Update (base, updates) -> (
+      let* values = siblings (base :: List.map snd updates) in
+      match values with
+      | Record fields :: values ->
+          let replacements = List.combine (List.map fst updates) values in
+          let replace (name, old) =
+            (name, Option.value ~default:old (List.assoc_opt name replacements))
+          in
+          Ok (Value.Record (List.map replace fields))
+      | _ -> ill_typed "expected a record")
+  | Field (record, name) -> (
+      let* value = eval functions env record in
+      match value with
+      | Record fields -> Ok (List.assoc name fields)
+      | Unit | Bool _ | Int _ | Constructor _ | Tuple _ ->
+          ill_typed "expected a record")
+  | Add (site, a, b) -> arithmetic site Safe_int.add a b
+  | Subtract (site, a, b) -> arithmetic site Safe_int.subtract a b
+  | Negate operand -> (
+      let* value = eval functions env operand in
+      match value with
+      | Int n -> Ok (Value.Int (Safe_int.negate n))
+      | Unit | Bool _ | Constructor _ | Tuple _ | Record _ ->
+          ill_typed "expected an integer")
+  | Compare (Equal, a, b) ->
+      let* values = siblings [ a; b ] in
+      Ok (Value.Bool (List.nth values 0 = List.nth values 1))
+  | Compare (Different, a, b) ->
+      let* values = siblings [ a; b ] in
+      Ok (Value.Bool (List.nth values 0 <> List.nth values 1))
+  | Compare (Less, a, b) -> integers a b (fun a b -> Ok (Value.Bool (a < b)))
+  | Compare (Less_equal, a, b) ->
+      integers a b (fun a b -> Ok (Value.Bool (a <= b)))
+  | Compare (Greater, a, b) -> integers a b (fun a b -> Ok (Value.Bool (a > b)))
+  | Compare (Greater_equal, a, b) ->
+      integers a b (fun a b -> Ok (Value.Bool (a >= b)))
+  | Not operand -> Result.map (fun b -> Value.Bool (not b)) (truth operand)
+  | And (a, b) ->
+      let* a = truth a in
+      if a then eval functions env b else Ok (Value.Bool false)
+  | Or (a, b) ->
+      let* a = truth a in
+      if a then Ok (Value.Bool true) else eval functions env b
+  | Call (id, arguments) ->
+      let* values = siblings arguments in
+      call functions id values
+  | Assert (site, condition) ->
+      let* condition = truth condition in
+      if condition then Ok Value.Unit else Error (At site)
+  | Fail site -> Error (At site)

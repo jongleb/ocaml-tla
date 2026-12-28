@@ -1,0 +1,21 @@
+(executable
+ (name offline)
+ (libraries
+  subjects
+  test_support
+  ocaml_tla_core
+  ocaml_tla_emit
+  ocaml_tla_tlc
+  ocaml_tla_process
+  unix
+  yojson))
+
+(rule
+ (alias runtest)
+ (deps
+  (universe)
+  (alias %{project_root}/examples/check)
+  (alias %{project_root}/test/fixtures/check)
+  (alias %{project_root}/test/generated/check))
+ (action
+  (run %{exe:offline.exe} %{exe:../../bin/main.exe} %{project_root})))

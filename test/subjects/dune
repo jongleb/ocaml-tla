@@ -1,0 +1,3 @@
+(library
+ (name subjects)
+ (libraries ocaml_tla_examples test_fixtures generated test_support))

@@ -1,0 +1,40 @@
+type binder = { name : string; id : int }
+
+type pattern =
+  | Wildcard
+  | Bind of binder
+  | Boolean of bool
+  | Nullary of { type_name : string; name : string }
+  | Components of pattern list
+  | Fields of Ty.record * (string * pattern) list
+
+type comparison =
+  | Less
+  | Less_equal
+  | Greater
+  | Greater_equal
+  | Equal
+  | Different
+
+type t = { desc : desc; ty : Ty.t; span : Span.t }
+
+and desc =
+  | Constant of Value.t
+  | Variable of binder
+  | Let of (pattern * t) list * t
+  | If of t * t * t
+  | Match of t * (pattern * t) list
+  | Tuple of t list
+  | Record of (string * t) list
+  | Update of t * (string * t) list
+  | Field of t * string
+  | Add of Site.t * t * t
+  | Subtract of Site.t * t * t
+  | Negate of t
+  | Compare of comparison * t * t
+  | Not of t
+  | And of t * t
+  | Or of t * t
+  | Call of string * t list
+  | Assert of Site.t * t
+  | Fail of Site.t

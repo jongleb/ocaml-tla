@@ -1,0 +1,73 @@
+open Ocaml_tla_core
+
+let check world ~(init : Program.binding option) (unit : Compiled_unit.t) =
+  let scope = Program.inside (Program.index world unit) in
+  let unsafe location reason =
+    Reject.fail ~location "unsafe_initialization"
+      (Printf.sprintf "cannot show that starting %s is harmless: %s"
+         unit.display_name reason)
+  in
+  let evaluate (expression : Typedtree.expression) =
+    let lowering = Lowering.create () in
+    match Lowering.expression lowering scope unit.display_name expression with
+    | exception Reject.Rejected { message; _ } ->
+        unsafe expression.exp_loc message
+    | body -> (
+        let id = "startup" in
+        let func : Model.func = { id; params = []; body; span = body.span } in
+        match Eval.call (func :: Lowering.functions lowering) id [] with
+        | Ok _ | Error (At { kind = Range; _ }) -> ()
+        | Error (At { kind = Assertion; _ } | Unordered _) ->
+            unsafe expression.exp_loc "an assertion fails")
+  in
+  let rec expression (source : Typedtree.expression) =
+    match source.exp_desc with
+    | Texp_function _ | Texp_constant _ | Texp_ident _ | Texp_lazy _ -> ()
+    | Texp_tuple parts | Texp_construct (_, _, parts) ->
+        List.iter expression parts
+    | Texp_variant (_, argument) -> Option.iter expression argument
+    | Texp_record { fields; extended_expression = None; _ } ->
+        Array.iter
+          (fun (_, (definition : Typedtree.record_label_definition)) ->
+            match definition with
+            | Overridden (_, value) -> expression value
+            | Kept _ -> ())
+          fields
+    | _ -> evaluate source
+  in
+  let binding (source : Typedtree.value_binding) =
+    let models_init =
+      Option.fold ~none:false
+        ~some:(fun (init : Program.binding) -> init.definition == source)
+        init
+    in
+    if not models_init then (
+      (match Lowering.refutable source.vb_pat with
+      | `Irrefutable -> ()
+      | `Refutable -> unsafe source.vb_loc "this pattern can fail");
+      expression source.vb_expr)
+  in
+  let rec module_expression (source : Typedtree.module_expr) =
+    match source.mod_desc with
+    | Tmod_ident _ | Tmod_functor _ -> ()
+    | Tmod_structure structure -> List.iter item structure.str_items
+    | Tmod_constraint (inner, _, _, _) -> module_expression inner
+    | Tmod_apply _ | Tmod_apply_unit _ ->
+        unsafe source.mod_loc "functor applications are not supported"
+    | Tmod_unpack _ ->
+        unsafe source.mod_loc "first-class modules are not supported"
+  and item (source : Typedtree.structure_item) =
+    match source.str_desc with
+    | Tstr_eval (source, _) -> expression source
+    | Tstr_value (_, bindings) -> List.iter binding bindings
+    | Tstr_module { mb_expr; _ } -> module_expression mb_expr
+    | Tstr_recmodule _ ->
+        unsafe source.str_loc "recursive modules are not supported"
+    | Tstr_include { incl_mod; _ } -> module_expression incl_mod
+    | Tstr_open { open_expr; _ } -> module_expression open_expr
+    | Tstr_class _ -> unsafe source.str_loc "classes are not supported"
+    | Tstr_primitive _ | Tstr_type _ | Tstr_typext _ | Tstr_exception _
+    | Tstr_modtype _ | Tstr_class_type _ | Tstr_attribute _ ->
+        ()
+  in
+  List.iter item unit.structure.str_items

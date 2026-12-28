@@ -1,0 +1,51 @@
+open Ocaml_tla_core
+open Ocaml_tla_frontend
+
+let load ~artifact ?policy module_name =
+  let store = Unit_store.create [ Filename.dirname artifact ] in
+  let split = String.split_on_char '.' in
+  let analysis =
+    Analysis.run
+      {
+        unit = Compiled_unit.load artifact;
+        store;
+        module_path = Option.fold ~none:[] ~some:split module_name;
+        policies = List.map split (Option.to_list policy);
+        overrides = [];
+        locate_unit = (fun name -> Ok name);
+      }
+  in
+  let failed diagnostics =
+    Suite.fail "%s"
+      (String.concat "\n" (List.map Diagnostic.to_string diagnostics))
+  in
+  match Result.map Analysis.checkable analysis with
+  | Ok (Ok model) -> model
+  | Ok (Error diagnostics) -> failed diagnostics
+  | Error diagnostic -> failed [ diagnostic ]
+
+let explore (model : Model.t) =
+  let run id arguments =
+    match Eval.call model.functions id arguments with
+    | Ok value -> value
+    | Error (At { kind = Assertion; _ }) -> assert false
+    | Error fault -> Suite.fail "unexpected fault %s" (Fault.tag fault)
+  in
+  let calls (action : Model.action) =
+    List.map
+      (fun arguments ->
+        ( String.concat " " (action.name :: List.map Value.to_argument arguments),
+          fun state -> run action.func (state :: arguments) ))
+      (Model.arguments action)
+  in
+  Native.explore
+    {
+      init = run model.init [];
+      actions = List.concat_map calls model.actions;
+      properties =
+        List.map
+          (fun (p : Model.property) ->
+            (p.name, fun state -> run p.func [ state ] = Bool true))
+          model.properties;
+      show = Value.to_ocaml;
+    }

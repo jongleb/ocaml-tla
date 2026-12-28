@@ -1,0 +1,333 @@
+open Ocaml_tla_core
+open Ocaml_tla_emit
+open Ocaml_tla_tlc
+open Test_support
+
+let context = Unix.realpath Sys.argv.(2)
+
+let jar =
+  match Sys.getenv_opt "TLA2TOOLS_JAR" with
+  | Some path when path <> "" -> path
+  | Some _ | None ->
+      Filename.concat (Sys.getenv "HOME")
+        ".cache/ocaml-tla/tla2tools-1.8.0/tla2tools.jar"
+
+let settings : Checker.settings = { jar; timeout = 60.; retention = Remove }
+
+let distinct (run : Checker.run) =
+  Option.fold ~none:(-1)
+    ~some:(fun (s : Messages.statistics) -> s.distinct)
+    run.statistics
+
+let call_name = function
+  | Replay.Init -> "init"
+  | Action { action; arguments; _ } ->
+      String.concat " " (action.name :: List.map Value.to_argument arguments)
+
+let subject (s : Subjects.t) =
+  let (Subject (name, native)) = s.native in
+  Suite.test ("TLC agrees with native: " ^ name) (fun () ->
+      let native = Native.explore native in
+      let model =
+        Lowered.load
+          ~artifact:(Filename.concat context s.artifact)
+          ?policy:s.policy s.module_name
+      in
+      let spec = Spec.of_model model in
+      let verdict, run = Checker.check settings spec in
+      let witness_steps (witness : Replay.witness) =
+        ignore
+          (List.fold_left
+             (fun before (step : Replay.step) ->
+               match (before, step.outcome) with
+               | None, Reached state -> Some (Value.to_ocaml state)
+               | Some from, Reached state ->
+                   let edge =
+                     (from, call_name step.call, Value.to_ocaml state)
+                   in
+                   if not (List.mem edge native.edges) then
+                     Suite.fail "%s is not a native transition"
+                       (call_name step.call);
+                   Some (Value.to_ocaml state)
+               | before, Failed _ -> before)
+             None witness.steps);
+        List.length witness.steps - 1
+      in
+      match (native.ending, verdict) with
+      | Safe, Completed ->
+          if distinct run <> List.length native.states then
+            Suite.fail "%d native states, TLC found %d"
+              (List.length native.states)
+              (distinct run)
+      | ( Broken_property { depth; names },
+          Found ({ finding = Property_violated p; _ } as w) )
+        when List.mem p.name names ->
+          if witness_steps w <> depth then
+            Suite.fail "native failure at depth %d, TLC at %d" depth
+              (witness_steps w)
+      | ( Broken_assertion { depth },
+          Found
+            ({ finding = Evaluation_failed (At { kind = Assertion; _ }); _ } as
+             w) ) ->
+          if witness_steps w <> depth then
+            Suite.fail "native assertion at depth %d, TLC at %d" depth
+              (witness_steps w)
+      | ( Broken_property { depth; _ },
+          Found
+            ({ finding = Evaluation_failed (At { kind = Assertion; _ }); _ } as
+             w) )
+      | ( Broken_assertion { depth },
+          Found ({ finding = Property_violated _; _ } as w) )
+        when witness_steps w = depth ->
+          ()
+      | _, Broken reason -> Suite.fail "TLC run broken: %s" reason
+      | _ -> Suite.fail "native and TLC verdicts differ")
+
+let membership (s : Subjects.t) =
+  let (Subject (name, _)) = s.native in
+  Suite.test ("every TLC state is a native state: " ^ name) (fun () ->
+      let model =
+        Lowered.load
+          ~artifact:(Filename.concat context s.artifact)
+          ?policy:s.policy s.module_name
+      in
+      let spec = Spec.of_model model in
+      let rec reach seen = function
+        | [] -> seen
+        | state :: rest when List.mem state seen -> reach seen rest
+        | state :: rest ->
+            let next (action : Model.action) =
+              List.filter_map
+                (fun arguments ->
+                  Result.to_option
+                    (Eval.call model.functions action.func (state :: arguments)))
+                (Model.arguments action)
+            in
+            reach (state :: seen) (List.concat_map next model.actions @ rest)
+      in
+      let states =
+        reach [] [ Result.get_ok (Eval.call model.functions model.init []) ]
+      in
+      let expected =
+        Format.asprintf "@[<v>Expected == s \\in %a@]" Syntax.print
+          (Set (List.map Encoding.value states))
+      in
+      let body = String.sub spec.tla 0 (String.length spec.tla - 5) in
+      Cli.within (fun directory ->
+          Cli.write directory "Model.tla" (body ^ expected ^ "\n====\n");
+          Cli.write directory "Model.cfg" (spec.cfg ^ "INVARIANT Expected\n");
+          let result =
+            Cli.command ~directory
+              [
+                "java";
+                "-cp";
+                jar;
+                "tlc2.TLC";
+                "-workers";
+                "1";
+                "-tool";
+                "-config";
+                "Model.cfg";
+                "Model.tla";
+              ]
+          in
+          match Messages.parse result.stdout with
+          | Error reason -> Suite.fail "%s" reason
+          | Ok messages -> (
+              match Messages.ending ~exit_code:result.code messages with
+              | Completed { distinct; _ } when distinct = List.length states ->
+                  ()
+              | _ -> Suite.fail "state sets differ:\n%s" result.stdout)))
+
+type expectation = {
+  title : string;
+  source : string;
+  arguments : string list;
+  code : int;
+  says : string list;
+}
+(** A module compiled for one test, and what [check] must say about it. *)
+
+let checked { title; source; arguments; code; says } =
+  Suite.test title (fun () ->
+      Cli.within (fun directory ->
+          Cli.compile directory [ ("m.ml", source) ];
+          let result =
+            Cli.run ~directory
+              ([ "check"; "m.cmt"; "--tlc-jar"; jar ] @ arguments)
+          in
+          if result.code <> code then
+            Suite.fail "expected exit %d, got %d\n%s%s" code result.code
+              result.stdout result.stderr;
+          List.iter (fun part -> Suite.contains result.stdout ~part) says))
+
+let range title source says =
+  checked
+    {
+      title;
+      source;
+      arguments = [];
+      code = 4;
+      says = [ "INCONCLUSIVE"; "integer range exceeded in " ^ says ];
+    }
+
+let () =
+  let start = "type t = { n : int }\n" in
+  let property = "\nlet[@tla.invariant] ok s = s.n >= 0 || s.n < 0" in
+  let passing (s : Subjects.t) =
+    let (Subject (_, native)) = s.native in
+    (Native.explore native).ending = Safe
+  in
+  Suite.run ~jobs:6
+    (List.map subject Subjects.all
+    @ List.map membership
+        (List.filteri (fun i _ -> i < 10) (List.filter passing Subjects.all))
+    @ [
+        range "T11 range escape in init"
+          (start ^ "let init = { n = 1_000_000 + 1 }\nlet keep s = { n = s.n }"
+         ^ property)
+          "M.init";
+        range "T11 range escape in an action"
+          (start ^ "let init = { n = 999_999 }\nlet up s = { n = s.n + 1 }"
+         ^ property)
+          "M.up";
+        range "T11 range escape in a helper that later returns inside the range"
+          (start
+         ^ "let detour n = n + 1_000_000 - 1_000_000\n\
+            let init = { n = 1 }\n\
+            let up s = { n = detour s.n }" ^ property)
+          "M.detour";
+        range "T11 range escape in a property"
+          (start
+         ^ "let init = { n = 1 }\n\
+            let keep s = { n = s.n }\n\
+            let[@tla.invariant] ok s = s.n + 1_000_000 > 0")
+          "M.ok";
+        range "T09 a strict unused let is evaluated"
+          (start
+         ^ "let init = { n = 1 }\nlet up s = let _ = s.n + 1_000_000 in s"
+         ^ property)
+          "M.up";
+        checked
+          {
+            title = "T09 a skipped branch is harmless";
+            source =
+              start
+              ^ "let init = { n = 1 }\n\
+                 let up s = if s.n = 2 then { n = s.n + 1_000_000 } else s"
+              ^ property;
+            arguments = [];
+            code = 0;
+            says = [ "1 distinct" ];
+          };
+        checked
+          {
+            title = "competing failures are inconclusive";
+            source =
+              start
+              ^ "let init = { n = 1 }\n\
+                 let bad s = assert (s.n = 0); 1\n\
+                 let up s = { n = bad s + (s.n + 1_000_000) }" ^ property;
+            arguments = [];
+            code = 4;
+            says = [ "unspecified evaluation order" ];
+          };
+        checked
+          {
+            title = "T10 a failed assertion shows its site and call";
+            source =
+              start
+              ^ "let init = { n = 0 }\n\
+                 let push s amount = assert (s.n + amount < 3); { n = s.n + \
+                 amount }";
+            arguments = [ "--domain"; "push.amount=2,-1" ];
+            code = 1;
+            says =
+              [ "VIOLATION  assertion failed in M.push at m.ml:3:20"; "push 2" ];
+          };
+        checked
+          {
+            title = "an assertion failing in init";
+            source =
+              start
+              ^ "let init = assert false; { n = 0 }\nlet keep s = { n = s.n }";
+            arguments = [];
+            code = 1;
+            says = [ "0  init"; "assertion failed in M.init" ];
+          };
+        checked
+          {
+            title = "T02 every invariant is checked, with its name and place";
+            source =
+              start
+              ^ "let init = { n = 0 }\n\
+                 let up s = if s.n < 2 then { n = s.n + 1 } else s\n\
+                 let[@tla.invariant] fine s = s.n < 9\n\
+                 let[@tla.invariant] broken s = s.n < 2";
+            arguments = [];
+            code = 1;
+            says = [ "VIOLATION  M.broken  (m.ml:5:0)"; "2  up" ];
+          };
+        checked
+          {
+            title = "names with quotes, underscores and clashes";
+            source =
+              "type t = { a' : int; a_q : int; _0 : bool }\n\
+               let init = { a' = 0; a_q = 1; _0 = true }\n\
+               let step' s = { s with a' = s.a_q; a_q = s.a' }\n\
+               let step_q s = { s with _0 = not s._0 }\n\
+               let[@tla.invariant] init' s = s.a' + s.a_q = 1";
+            arguments = [];
+            code = 0;
+            says = [ "4 distinct" ];
+          };
+        checked
+          {
+            title = "several actions with one result count one state";
+            source =
+              "type t = A | B\n\
+               let init = A\n\
+               let one = function A -> B | B -> B\n\
+               let two = function A -> B | B -> B\n\
+               let[@tla.invariant] start s = s = A";
+            arguments = [ "--json" ];
+            code = 1;
+            says = [ "\"matching_calls\": 2"; "\"distinct_states\": 2" ];
+          };
+        checked
+          {
+            title = "a real run that exceeds its time limit";
+            source =
+              start
+              ^ "let init = { n = 0 }\n\
+                 let up s = if s.n < 900_000 then { n = s.n + 1 } else s"
+              ^ property;
+            arguments = [ "--timeout"; "1.5" ];
+            code = 4;
+            says = [ "[timeout]" ];
+          };
+        Suite.test "T13 concurrent checks do not interfere" (fun () ->
+            Cli.within (fun directory ->
+                Cli.compile directory
+                  [
+                    ( "m.ml",
+                      start
+                      ^ "let init = { n = 0 }\n\
+                         let up s = if s.n < 3 then { n = s.n + 1 } else s"
+                      ^ property );
+                  ];
+                let script =
+                  Printf.sprintf
+                    "for i in 1 2 3; do (%s check m.cmt --tlc-jar %s > $i.out \
+                     2>/dev/null; echo code $? >> $i.out) & done; wait; cat \
+                     ?.out"
+                    (Filename.quote Cli.executable)
+                    (Filename.quote jar)
+                in
+                let result = Cli.command ~directory [ "sh"; "-c"; script ] in
+                let successes =
+                  List.filter (String.equal "code 0")
+                    (String.split_on_char '\n' result.stdout)
+                in
+                if List.length successes <> 3 then Suite.fail "%s" result.stdout));
+      ])

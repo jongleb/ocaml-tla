@@ -1,0 +1,23 @@
+# ocaml-tla progress
+
+- **Status**: M0 to M5 implemented. All gates pass locally on macOS arm64; see GitHub Actions for CI.
+- **Versions**: OCaml 5.3.0, Dune 3.21.1, Cmdliner 2.1.0, Yojson 3.0.0, OpenJDK 26.0.1, macOS arm64.
+- **TLC**: v1.8.0 from GitHub, `2026.12.27.014309 (rev: 52a6ba2)`, SHA-256 `660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8`. Upstream rebuilds these assets in place.
+- **Commands**: `dune runtest` (147 offline tests), `dune build @runtest-tlc` (66 live tests), `scripts/check-examples.sh` (7 exact exit codes).
+- **Counts**: counter fails at depth 3, fixed counter has 4 states, buggy bank fails at depth 3 both ways, fixed bank has 22 states both ways, wallet has 11.
+- **T-IDs**: T01 to T14 covered. Offline: T03, T05, T06, T08, T10, T12, T13. Live: T01, T02, T04, T07, T09, T11, T14 (T14 also offline).
+
+## Deviations from PLAN.md
+
+- TLC setup is `scripts/setup-tlc.sh`, not a CLI command.
+- `inspect` exits 0 with error diagnostics when it can still show a model.
+- An invariant annotated in an included module is checked even when that module's interface hides it.
+- Startup code that cannot be evaluated by the model is refused, even when it is probably harmless.
+- `child.ml` kills the direct child only; TLC starts no processes of its own.
+
+## Next
+
+- Support OCaml 5.4 and 5.5: 5.3 cannot read their `.cmt` files, so the tool refuses them.
+- Add a generated opam file so the package can be pinned.
+- Choose a license (left to the owner).
+- Deferred scope is in PLAN.md section 9.

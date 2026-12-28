@@ -1,0 +1,9 @@
+(library
+ (name test_support)
+ (libraries
+  ocaml_tla_core
+  ocaml_tla_frontend
+  ocaml_tla_process
+  unix
+  yojson
+  str))

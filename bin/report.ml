@@ -1,0 +1,120 @@
+open Ocaml_tla_core
+open Ocaml_tla_frontend
+open Ocaml_tla_tlc
+
+type status =
+  | Ok
+  | Violation
+  | Invalid_model
+  | Tool_error
+  | Inconclusive
+  | Inspected
+  | Emitted
+
+type input = Source | Artifact
+
+type t = {
+  status : status;
+  input : input;
+  analysis : Analysis.t option;
+  diagnostics : Diagnostic.t list;
+  run : Checker.run option;
+  witness : Replay.witness option;
+}
+
+type assumption = {
+  kind : string;
+  description : string;
+  details : (string * Yojson.Safe.t) list;
+}
+(** One fact the result depends on. *)
+
+let exit_code = function
+  | Ok | Inspected | Emitted -> 0
+  | Violation -> 1
+  | Invalid_model -> 2
+  | Tool_error -> 3
+  | Inconclusive -> 4
+
+let values_text values = String.concat ", " (List.map Value.to_ocaml values)
+
+let assumptions t =
+  let of_analysis (analysis : Analysis.t) =
+    let domain (action : Analysis.action) (parameter : Analysis.parameter) =
+      match parameter.domain with
+      | Missing _ -> None
+      | Values values ->
+          Some
+            {
+              kind = "domain";
+              description =
+                Printf.sprintf "%s is called with %s in {%s}" action.action_name
+                  parameter.name (values_text values);
+              details =
+                [
+                  ("action", `String action.action_name);
+                  ("parameter", `String parameter.name);
+                  ("values", `List (List.map Value.to_json values));
+                ];
+            }
+    in
+    [
+      {
+        kind = "integer_range";
+        description =
+          Printf.sprintf
+            "integers stay within %d..%d; leaving it is inconclusive"
+            Safe_int.minimum Safe_int.maximum;
+        details =
+          [
+            ("minimum", `Int Safe_int.minimum);
+            ("maximum", `Int Safe_int.maximum);
+          ];
+      };
+      {
+        kind = "scope";
+        description =
+          "safety of sequential calls to the listed actions, starting from init";
+        details = [];
+      };
+      (match t.input with
+      | Source ->
+          {
+            kind = "input";
+            description = "artifacts were rebuilt by Dune from current sources";
+            details = [];
+          }
+      | Artifact ->
+          {
+            kind = "input";
+            description = "the result applies to the given compiled artifacts";
+            details = [];
+          });
+    ]
+    @ List.concat_map
+        (fun (action : Analysis.action) ->
+          List.filter_map (domain action) action.parameters)
+        analysis.actions
+  in
+  Option.fold ~none:[] ~some:of_analysis t.analysis
+
+let site_text (site : Site.t) =
+  match site.kind with
+  | Assertion ->
+      Printf.sprintf "assertion failed in %s at %s" site.owner
+        (Span.to_string site.span)
+  | Range ->
+      Printf.sprintf "integer range exceeded in %s at %s" site.owner
+        (Span.to_string site.span)
+
+let fault_text = function
+  | Fault.At site -> site_text site
+  | Unordered (a, b) ->
+      Printf.sprintf
+        "the result depends on OCaml's unspecified evaluation order: %s, or %s"
+        (site_text a) (site_text b)
+
+let call_text = function
+  | Replay.Init -> "init"
+  | Action { action; arguments; _ } ->
+      String.concat " " (action.name :: List.map Value.to_argument arguments)

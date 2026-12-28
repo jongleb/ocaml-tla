@@ -1,0 +1,3 @@
+(library
+ (name ocaml_tla_frontend)
+ (libraries compiler-libs.common ocaml_tla_core ocaml_tla_process str unix))

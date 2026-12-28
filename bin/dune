@@ -1,0 +1,12 @@
+(executable
+ (name main)
+ (public_name ocaml-tla)
+ (package ocaml-tla)
+ (libraries
+  cmdliner
+  ocaml_tla_core
+  ocaml_tla_frontend
+  ocaml_tla_emit
+  ocaml_tla_tlc
+  unix
+  yojson))

@@ -1,0 +1,44 @@
+(** Selects a model in compiled code and translates it. *)
+
+open Ocaml_tla_core
+
+type override = { action : string; parameter : string; values : int list }
+
+type request = {
+  unit : Compiled_unit.t;
+  store : Unit_store.t;
+  module_path : string list;  (** Empty when no module was requested. *)
+  policies : string list list;  (** Split paths, unit first. *)
+  overrides : override list;
+  locate_unit : string -> (string, string) result;
+      (** From the name in the source to the compiled unit's name. *)
+}
+
+type domain = Values of Value.t list | Missing of string
+type parameter = { name : string; type_name : string; domain : domain }
+
+type action = {
+  action_name : string;
+  parameters : parameter list;
+  action_span : Span.t;
+}
+
+type exclusion = { export : string; reason : string }
+type artifact = { unit_name : string; path : string }
+
+type t = {
+  root : string;
+  artifacts : artifact list;
+  state : Ty.t option;
+  init : (string * Span.t) option;
+  actions : action list;
+  invariants : Model.property list;
+  excluded : exclusion list;
+  dependencies : string list;  (** Private definitions the model relies on. *)
+  diagnostics : Diagnostic.t list;
+  assertions : Site.t list;
+  model : Model.t option;  (** Absent when any diagnostic is an error. *)
+}
+
+val run : request -> (t, Diagnostic.t) result
+val checkable : t -> (Model.t, Diagnostic.t list) result

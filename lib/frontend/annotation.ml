@@ -1,0 +1,237 @@
+open Ocaml_tla_core
+
+type role = Automatic | Action | Invariant | Init | Ignored
+
+type domain = {
+  parameter : string;
+  values : Value.t list;
+  location : Location.t option;
+}
+
+type binding = { role : role; domains : domain list }
+type mark = Marked | Unmarked
+
+let ours attributes =
+  List.filter
+    (fun (attribute : Parsetree.attribute) ->
+      String.starts_with ~prefix:"tla." attribute.attr_name.txt)
+    attributes
+
+let require_empty (attribute : Parsetree.attribute) =
+  match attribute.attr_payload with
+  | PStr [] -> ()
+  | PStr _ | PSig _ | PTyp _ | PPat _ ->
+      Reject.fail ~location:attribute.attr_loc "malformed_attribute"
+        (Printf.sprintf "[@%s] takes no payload" attribute.attr_name.txt)
+
+let unsupported (attribute : Parsetree.attribute) expected =
+  Reject.fail ~location:attribute.attr_loc "unsupported_attribute"
+    (Printf.sprintf "[@%s] is not supported here; expected %s"
+       attribute.attr_name.txt expected)
+
+let integers ?location subject numbers =
+  if numbers = [] then
+    Reject.fail ?location "empty_domain"
+      (Printf.sprintf "the domain of %s is empty" subject);
+  let checked n =
+    match Safe_int.of_int n with
+    | Some n -> Value.Int n
+    | None ->
+        Reject.fail ?location "literal_out_of_range"
+          (Printf.sprintf "%d in the domain of %s is outside %d..%d" n subject
+             Safe_int.minimum Safe_int.maximum)
+  in
+  List.rev
+    (List.fold_left
+       (fun kept value -> if List.mem value kept then kept else value :: kept)
+       [] (List.map checked numbers))
+
+let binding attributes =
+  let domain (attribute : Parsetree.attribute) =
+    let location = attribute.attr_loc in
+    let malformed () =
+      Reject.fail ~location "malformed_attribute"
+        "expected [@@tla.domain (\"parameter\", [1; 2; 3])] with integer \
+         literals"
+    in
+    let integer (expression : Parsetree.expression) =
+      match expression.pexp_desc with
+      | Pexp_constant { pconst_desc = Pconst_integer (digits, None); _ } -> (
+          match int_of_string_opt digits with
+          | Some n -> n
+          | None -> malformed ())
+      | _ -> malformed ()
+    in
+    let rec elements (expression : Parsetree.expression) =
+      match expression.pexp_desc with
+      | Pexp_construct ({ txt = Lident "[]"; _ }, None) -> []
+      | Pexp_construct
+          ( { txt = Lident "::"; _ },
+            Some { pexp_desc = Pexp_tuple [ head; tail ]; _ } ) ->
+          integer head :: elements tail
+      | _ -> malformed ()
+    in
+    match attribute.attr_payload with
+    | PStr
+        [
+          {
+            pstr_desc =
+              Pstr_eval
+                ( {
+                    pexp_desc =
+                      Pexp_tuple
+                        [
+                          {
+                            pexp_desc =
+                              Pexp_constant
+                                {
+                                  pconst_desc = Pconst_string (parameter, _, _);
+                                  _;
+                                };
+                            _;
+                          };
+                          values;
+                        ];
+                    _;
+                  },
+                  [] );
+            _;
+          };
+        ] ->
+        {
+          parameter;
+          values = integers ~location parameter (elements values);
+          location = Some location;
+        }
+    | PStr _ | PSig _ | PTyp _ | PPat _ -> malformed ()
+  in
+  let assign current role (attribute : Parsetree.attribute) =
+    require_empty attribute;
+    match current.role with
+    | Automatic -> { current with role }
+    | Action | Invariant | Init | Ignored ->
+        Reject.fail ~location:attribute.attr_loc "conflicting_attributes"
+          (Printf.sprintf "[@%s] conflicts with an earlier role"
+             attribute.attr_name.txt)
+  in
+  let add current (attribute : Parsetree.attribute) =
+    match attribute.attr_name.txt with
+    | "tla.action" -> assign current Action attribute
+    | "tla.invariant" -> assign current Invariant attribute
+    | "tla.init" -> assign current Init attribute
+    | "tla.ignore" -> assign current Ignored attribute
+    | "tla.domain" ->
+        let domain = domain attribute in
+        if
+          List.exists
+            (fun other -> String.equal other.parameter domain.parameter)
+            current.domains
+        then
+          Reject.fail ~location:attribute.attr_loc "conflicting_attributes"
+            (Printf.sprintf "%s already has a domain" domain.parameter);
+        { current with domains = current.domains @ [ domain ] }
+    | _ ->
+        unsupported attribute
+          "tla.action, tla.invariant, tla.init, tla.ignore or tla.domain"
+  in
+  let result =
+    List.fold_left add { role = Automatic; domains = [] } (ours attributes)
+  in
+  match (result.role, result.domains) with
+  | (Invariant | Init | Ignored), { parameter; location; _ } :: _ ->
+      Reject.fail ?location "conflicting_attributes"
+        (Printf.sprintf "the domain of %s has no effect: this is not an action"
+           parameter)
+  | (Automatic | Action | Invariant | Init | Ignored), _ -> result
+
+let single expected attributes =
+  match ours attributes with
+  | [] -> Unmarked
+  | [ attribute ] when String.equal attribute.attr_name.txt expected ->
+      require_empty attribute;
+      Marked
+  | attributes ->
+      let offending =
+        match
+          List.filter
+            (fun (attribute : Parsetree.attribute) ->
+              not (String.equal attribute.attr_name.txt expected))
+            attributes
+        with
+        | attribute :: _ -> attribute
+        | [] -> List.nth attributes 1
+      in
+      unsupported offending ("a single " ^ expected)
+
+let state attributes = single "tla.state" attributes
+let model attributes = single "tla.model" attributes
+
+let reject_misplaced (unit : Compiled_unit.t) =
+  let accepted = Hashtbl.create 16 in
+  let accept check attributes =
+    ignore (check attributes);
+    List.iter
+      (fun (attribute : Parsetree.attribute) ->
+        Hashtbl.replace accepted attribute.attr_loc ())
+      (ours attributes)
+  in
+  let rec visit_item (item : Typedtree.structure_item) =
+    match item.str_desc with
+    | Tstr_value (_, bindings) ->
+        List.iter
+          (fun (value : Typedtree.value_binding) ->
+            if Pattern_name.of_pattern value.vb_pat <> None then
+              accept binding value.vb_attributes)
+          bindings
+    | Tstr_type (_, declarations) ->
+        List.iter
+          (fun (declaration : Typedtree.type_declaration) ->
+            accept state declaration.typ_attributes)
+          declarations
+    | Tstr_module declaration -> visit_module declaration
+    | Tstr_recmodule declarations -> List.iter visit_module declarations
+    | Tstr_include { incl_mod; _ } -> visit_expression incl_mod
+    | _ -> ()
+  and visit_module (declaration : Typedtree.module_binding) =
+    accept model declaration.mb_attributes;
+    visit_expression declaration.mb_expr
+  and visit_expression (expression : Typedtree.module_expr) =
+    match expression.mod_desc with
+    | Tmod_structure structure -> List.iter visit_item structure.str_items
+    | Tmod_constraint (inner, _, _, _) -> visit_expression inner
+    | Tmod_ident _ | Tmod_functor _ | Tmod_apply _ | Tmod_apply_unit _
+    | Tmod_unpack _ ->
+        ()
+  in
+  List.iter visit_item unit.structure.str_items;
+  let iterator place =
+    {
+      Tast_iterator.default_iterator with
+      attributes =
+        (fun _ attributes ->
+          List.iter
+            (fun (attribute : Parsetree.attribute) ->
+              if not (Hashtbl.mem accepted attribute.attr_loc) then
+                unsupported attribute place)
+            (ours attributes));
+      attribute = (fun self attribute -> self.attributes self [ attribute ]);
+    }
+  in
+  let implementation =
+    iterator
+      "tla attributes on named structure-level let, type or module bindings"
+  in
+  implementation.structure implementation unit.structure;
+  let interface = Filename.remove_extension unit.artifact ^ ".cmti" in
+  if Sys.file_exists interface then
+    match (Cmt_format.read_cmt interface).cmt_annots with
+    | Interface signature ->
+        let iterator =
+          iterator "tla attributes in the .ml, not the interface"
+        in
+        iterator.signature iterator signature
+    | _ -> ()
+    | exception
+        (Cmt_format.Error _ | Cmi_format.Error _ | End_of_file | Failure _) ->
+        Reject.fail "incompatible_artifact"
+          (Reject.relative interface ^ ": unreadable interface annotations")

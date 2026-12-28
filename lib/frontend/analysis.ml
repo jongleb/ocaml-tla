@@ -1,0 +1,551 @@
+open Ocaml_tla_core
+
+type override = { action : string; parameter : string; values : int list }
+
+type request = {
+  unit : Compiled_unit.t;
+  store : Unit_store.t;
+  module_path : string list;
+  policies : string list list;
+  overrides : override list;
+  locate_unit : string -> (string, string) result;
+}
+
+type domain = Values of Value.t list | Missing of string
+type parameter = { name : string; type_name : string; domain : domain }
+
+type action = {
+  action_name : string;
+  parameters : parameter list;
+  action_span : Span.t;
+}
+
+type exclusion = { export : string; reason : string }
+type artifact = { unit_name : string; path : string }
+
+type t = {
+  root : string;
+  artifacts : artifact list;
+  state : Ty.t option;
+  init : (string * Span.t) option;
+  actions : action list;
+  invariants : Model.property list;
+  excluded : exclusion list;
+  dependencies : string list;
+  diagnostics : Diagnostic.t list;
+  assertions : Site.t list;
+  model : Model.t option;
+}
+
+let argument_limit = 10_000
+
+let short_name (binding : Program.binding) =
+  Option.value ~default:binding.qualified
+    ( Typedtree.pat_bound_idents binding.definition.vb_pat |> List.map Ident.name
+    |> fun names -> List.nth_opt names 0 )
+
+let run request =
+  let problems = ref [] in
+  let report diagnostic = problems := diagnostic :: !problems in
+  let attempt work =
+    match work () with
+    | result -> Some result
+    | exception Reject.Rejected diagnostic ->
+        report diagnostic;
+        None
+  in
+  let world = Program.world request.store in
+  let analyse () =
+    Unit_store.add request.store request.unit;
+    Annotation.reject_misplaced request.unit;
+    let view =
+      Root.select (Program.index world request.unit) request.module_path
+    in
+    let exports = Export.all view in
+    let bindings = Program.implementation_bindings view in
+    let lowering = Lowering.create () in
+    let state = attempt (fun () -> State.select view) in
+    let used_overrides = ref [] in
+    let init =
+      Option.bind state (fun state ->
+          attempt (fun () -> State.init view state bindings exports))
+    in
+    let init_function =
+      Option.bind init (fun (binding, used_at) ->
+          attempt (fun () -> Lowering.entry lowering binding used_at))
+    in
+    let excluded = ref [] in
+    let exclude export reason = excluded := { export; reason } :: !excluded in
+    let build_action name (binding : Program.binding) used_at
+        (arrows : Type_lowering.arrows) =
+      let location = binding.definition.vb_loc in
+      let annotated =
+        (Annotation.binding binding.definition.vb_attributes).domains
+      in
+      let requested =
+        List.filter_map
+          (fun { action; parameter; values } ->
+            if String.equal action name then (
+              let subject = Printf.sprintf "%s.%s" name parameter in
+              used_overrides := (action, parameter) :: !used_overrides;
+              Some
+                {
+                  Annotation.parameter;
+                  values = Annotation.integers subject values;
+                  location = None;
+                })
+            else None)
+          request.overrides
+      in
+      let domains = annotated @ requested in
+      let names =
+        match Lowering.callable binding with
+        | Binding body -> Lowering.parameter_names body
+        | Standard _ | Unresolved _ -> []
+      in
+      let names =
+        List.mapi
+          (fun position (_, _) ->
+            Option.value
+              ~default:(Printf.sprintf "arg%d" position)
+              (Option.join (List.nth_opt names position)))
+          arrows.arguments
+      in
+      List.iteri
+        (fun position ({ parameter; _ } as domain : Annotation.domain) ->
+          let earlier =
+            List.filteri (fun other _ -> other < position) domains
+          in
+          if
+            List.exists
+              (fun (other : Annotation.domain) ->
+                String.equal other.parameter parameter)
+              earlier
+          then
+            Reject.fail ?location:domain.location "conflicting_domains"
+              (Printf.sprintf "%s of %s has more than one domain" parameter
+                 binding.qualified);
+          if not (List.mem parameter (List.tl names)) then
+            Reject.fail ?location:domain.location "unknown_parameter"
+              (Printf.sprintf "%s has no parameter named %s; it has %s"
+                 binding.qualified parameter
+                 (match List.tl names with
+                 | [] -> "none besides the state"
+                 | names -> String.concat ", " names)))
+        domains;
+      List.iter
+        (fun ((label : Asttypes.arg_label), _) ->
+          match label with
+          | Nolabel -> ()
+          | Labelled _ | Optional _ ->
+              Reject.fail ~location "unsupported_parameter"
+                (binding.qualified
+               ^ " has labeled or optional parameters; add a positional \
+                  wrapper or mark it [@tla.ignore]"))
+        arrows.arguments;
+      let parameter name (_, argument) =
+        let ty =
+          match Type_lowering.lower [] argument with
+          | Ok ty -> ty
+          | Error reason ->
+              Reject.fail ~location "unsupported_parameter"
+                (Printf.sprintf
+                   "parameter %s of %s: %s; add a wrapper or mark it \
+                    [@tla.ignore]"
+                   name binding.qualified reason)
+        in
+        let explicit =
+          List.find_opt
+            (fun (domain : Annotation.domain) ->
+              String.equal domain.parameter name)
+            domains
+        in
+        let size, domain =
+          match (ty, explicit, Ty.cardinality ty) with
+          | Int, Some { values; _ }, _ -> (List.length values, Values values)
+          | Int, None, _ ->
+              ( 1,
+                Missing
+                  (Printf.sprintf
+                     "parameter %s of %s is an int without a domain; add \
+                      [@@tla.domain (\"%s\", [...])] or --domain %s.%s=..."
+                     name binding.qualified name (short_name binding) name) )
+          | _, Some { location; _ }, _ ->
+              Reject.fail ?location "invalid_domain"
+                (Printf.sprintf
+                   "%s of %s is not an int; its values are listed automatically"
+                   name binding.qualified)
+          | _, None, Needs_domain ->
+              ( 1,
+                Missing
+                  (Printf.sprintf
+                     "parameter %s of %s has type %s, which contains an int; \
+                      add a wrapper taking the integers directly"
+                     name binding.qualified (Ty.to_string ty)) )
+          | _, None, Finite size ->
+              ( size,
+                if size > argument_limit then Values []
+                else Values (Ty.enumerate ty) )
+        in
+        (size, (ty, { name; type_name = Ty.to_string ty; domain }))
+      in
+      let sized =
+        List.map2 parameter (List.tl names) (List.tl arrows.arguments)
+      in
+      let total =
+        List.fold_left (fun total (size, _) -> Ty.multiply total size) 1 sized
+      in
+      if total > argument_limit then
+        Reject.fail ~location "domain_too_large"
+          (Printf.sprintf "%s has %s = %s argument tuples; the limit is %d"
+             binding.qualified
+             (String.concat " * "
+                (List.map (fun (size, _) -> string_of_int size) sized))
+             (if total = max_int then "too many" else string_of_int total)
+             argument_limit);
+      let parameters = List.map snd sized in
+      let info =
+        {
+          action_name = name;
+          parameters = List.map snd parameters;
+          action_span = Reject.span location;
+        }
+      in
+      let complete =
+        List.filter_map
+          (fun (ty, { name; domain; _ }) : Model.parameter option ->
+            match domain with
+            | Values domain -> Some { name; ty; domain }
+            | Missing message ->
+                report
+                  (Diagnostic.error ~span:info.action_span "missing_domain"
+                     message);
+                None)
+          parameters
+      in
+      let func = attempt (fun () -> Lowering.entry lowering binding used_at) in
+      let action func : Model.action =
+        { name; func; parameters = complete; span = info.action_span }
+      in
+      (info, Option.map action func)
+    in
+    let export state (name, used_at) =
+      attempt (fun () ->
+          let target = Program.exported_value view name in
+          let role, domains, location =
+            match target with
+            | Binding binding ->
+                let { Annotation.role; domains } =
+                  Annotation.binding binding.definition.vb_attributes
+                in
+                (role, domains, Some binding.definition.vb_loc)
+            | Standard _ | Unresolved _ -> (Annotation.Automatic, [], None)
+          in
+          let role =
+            match (target, init) with
+            | Binding binding, Some (chosen, _)
+              when String.equal binding.key chosen.key ->
+                Annotation.Init
+            | _ -> role
+          in
+          match (role, Export.classify state role target used_at) with
+          | _, Transition (binding, used_at, arrows) ->
+              Some (build_action name binding used_at arrows)
+          | ( Action,
+              (Not_a_transition reason | Overlooked reason | Suspicious reason)
+            ) ->
+              Reject.fail ?location "invalid_action"
+                (Printf.sprintf "%s is marked [@tla.action] but has type %s: %s"
+                   name
+                   (Type_lowering.print used_at)
+                   reason)
+          | _, Suspicious reason ->
+              exclude name reason;
+              Reject.fail ?location "ambiguous_action"
+                (Printf.sprintf "%s : %s is not an action: %s" name
+                   (Type_lowering.print used_at)
+                   reason)
+          | _, ((Not_a_transition reason | Overlooked reason) as excluded) ->
+              List.iter
+                (fun { Annotation.parameter; location; _ } ->
+                  Reject.fail ?location "invalid_domain"
+                    (Printf.sprintf
+                       "the domain of %s has no effect: %s is not an action \
+                        (%s)"
+                       parameter name reason))
+                domains;
+              (match excluded with
+              | Overlooked _ ->
+                  report
+                    (Diagnostic.warning
+                       ?span:(Option.map Reject.span location)
+                       "export_not_checked"
+                       (Printf.sprintf "%s is not an action: %s" name reason))
+              | Transition _ | Not_a_transition _ | Suspicious _ -> ());
+              exclude name reason;
+              None)
+      |> Option.join
+    in
+    let actions =
+      Option.fold ~none:[]
+        ~some:(fun state -> List.filter_map (export state) exports)
+        state
+    in
+    List.iter
+      (fun (binding : Program.binding) ->
+        let { Annotation.role; domains } =
+          Annotation.binding binding.definition.vb_attributes
+        in
+        let hidden = not (List.mem_assoc (short_name binding) exports) in
+        if hidden && (role = Action || domains <> []) then
+          report
+            (Diagnostic.error
+               ~span:(Reject.span binding.definition.vb_loc)
+               "hidden_action"
+               (binding.qualified
+              ^ " is annotated as an action but not exported")))
+      bindings;
+    List.iter
+      (fun { action; parameter; _ } ->
+        if not (List.mem (action, parameter) !used_overrides) then
+          report
+            (Diagnostic.error "unused_domain"
+               (Printf.sprintf "--domain %s.%s matches no action of %s" action
+                  parameter view.label)))
+      request.overrides;
+    let property (state : State.t) (binding : Program.binding) used_at agrees =
+      attempt (fun () ->
+          let ({ arguments; result } : Type_lowering.arrows) =
+            Type_lowering.arrows used_at
+          in
+          (match (arguments, Type_lowering.lower [] result) with
+          | [ (Asttypes.Nolabel, argument) ], Ok Ty.Bool when agrees argument ->
+              ()
+          | _ ->
+              Reject.fail ~location:binding.definition.vb_loc
+                "invalid_invariant"
+                (Printf.sprintf "%s has type %s; an invariant is %s -> bool"
+                   binding.qualified
+                   (Type_lowering.print used_at)
+                   (Ty.to_string state.ty)));
+          let func = Lowering.entry lowering binding used_at in
+          let property : Model.property =
+            {
+              name = binding.qualified;
+              func;
+              span = Reject.span binding.definition.vb_loc;
+            }
+          in
+          property)
+    in
+    let annotated_properties (state : State.t) =
+      List.filter_map
+        (fun (binding : Program.binding) ->
+          match (Annotation.binding binding.definition.vb_attributes).role with
+          | Invariant ->
+              property state binding (Type_lowering.of_binding binding)
+                (fun argument ->
+                  Result.fold ~ok:(Ty.equal state.ty)
+                    ~error:(fun _ -> false)
+                    (Type_lowering.lower [] argument))
+          | Automatic | Action | Init | Ignored -> None)
+        bindings
+    in
+    let policy (state : State.t) path =
+      let name = String.concat "." path in
+      let unknown reason =
+        Reject.fail "unknown_invariant"
+          (Printf.sprintf "--invariant %s: %s" name reason)
+      in
+      attempt (fun () ->
+          let unit_name, inner =
+            match path with
+            | unit :: (_ :: _ as inner) -> (unit, inner)
+            | _ -> unknown "expected Unit.value"
+          in
+          let unit =
+            match request.locate_unit unit_name with
+            | Error reason -> unknown reason
+            | Ok located -> (
+                match Unit_store.find request.store ~from:None located with
+                | Some unit -> unit
+                | None -> unknown ("no artifact for unit " ^ located))
+          in
+          let rec locate view = function
+            | [ value ] -> (view, value)
+            | [] -> unknown "expected Unit.value"
+            | name :: rest -> (
+                match Program.submodule view name with
+                | Some view -> locate view rest
+                | None -> unknown ("no module named " ^ name))
+          in
+          let view, value =
+            locate (Program.unit_view (Program.index world unit)) inner
+          in
+          match
+            ( Program.exported_value view value,
+              List.assoc_opt value (Export.all view) )
+          with
+          | Binding binding, Some used_at ->
+              property state binding used_at (fun argument ->
+                  Type_lowering.compare_state ~state:state.ty
+                    ~identity:state.identity argument
+                  = Same)
+          | (Standard _ | Unresolved _), Some _ ->
+              unknown "the value has no translatable definition"
+          | _, None -> unknown (view.label ^ " does not export " ^ value))
+      |> Option.join
+    in
+    let properties =
+      Option.fold ~none:[]
+        ~some:(fun state ->
+          annotated_properties state
+          @ List.filter_map (policy state) request.policies)
+        state
+      |> List.fold_left
+           (fun kept (property : Model.property) ->
+             if
+               List.exists
+                 (fun (other : Model.property) ->
+                   String.equal other.func property.func)
+                 kept
+             then kept
+             else kept @ [ property ])
+           []
+    in
+    let rec check_units checked =
+      let pending =
+        List.filter
+          (fun (unit : Compiled_unit.t) -> not (List.mem unit.name checked))
+          (Unit_store.loaded request.store)
+      in
+      match pending with
+      | [] -> ()
+      | units ->
+          List.iter
+            (fun unit ->
+              ignore
+                (attempt (fun () ->
+                     Annotation.reject_misplaced unit;
+                     Initialization.check world ~init:(Option.map fst init) unit)))
+            units;
+          check_units
+            (List.map (fun (unit : Compiled_unit.t) -> unit.name) units
+            @ checked)
+    in
+    check_units [];
+    let unchecked =
+      let spans = List.map (fun (p : Model.property) -> p.span) properties in
+      let iterator =
+        {
+          Tast_iterator.default_iterator with
+          value_binding =
+            (fun self binding ->
+              let span = Reject.span binding.vb_loc in
+              if
+                List.exists
+                  (fun (attribute : Parsetree.attribute) ->
+                    String.equal attribute.attr_name.txt "tla.invariant")
+                  binding.vb_attributes
+                && not (List.mem span spans)
+              then
+                report
+                  (Diagnostic.warning ~span "invariant_not_checked"
+                     (Printf.sprintf
+                        "this invariant is outside %s and is not checked"
+                        view.label));
+              Tast_iterator.default_iterator.value_binding self binding);
+        }
+      in
+      fun () -> iterator.structure iterator request.unit.structure
+    in
+    if state <> None then unchecked ();
+    let diagnostics = List.rev !problems in
+    let failed =
+      List.exists (fun (d : Diagnostic.t) -> d.severity = Error) diagnostics
+    in
+    let sites = Lowering.sites lowering in
+    let entry_names =
+      List.filter_map
+        (fun (name, _) ->
+          match Program.exported_value view name with
+          | Binding binding -> Some binding.qualified
+          | Standard _ | Unresolved _ -> None)
+        exports
+      @ List.map (fun (p : Model.property) -> p.name) properties
+    in
+    let init_info =
+      Option.map
+        (fun ((binding : Program.binding), _) ->
+          (binding.qualified, Reject.span binding.definition.vb_loc))
+        init
+    in
+    let model =
+      match (state, init_function, init_info) with
+      | Some state, Some init, Some (_, init_span) when not failed ->
+          Some
+            {
+              Model.root = view.label;
+              state = state.ty;
+              init;
+              init_span;
+              actions = List.filter_map snd actions;
+              properties;
+              functions = Lowering.functions lowering;
+              sites;
+            }
+      | _ -> None
+    in
+    {
+      root = view.label;
+      artifacts =
+        List.map
+          (fun (unit : Compiled_unit.t) ->
+            {
+              unit_name = unit.display_name;
+              path = Reject.relative unit.artifact;
+            })
+          (Unit_store.loaded request.store);
+      state = Option.map (fun (state : State.t) -> state.ty) state;
+      init = init_info;
+      actions = List.map fst actions;
+      invariants = properties;
+      excluded = List.rev !excluded;
+      dependencies =
+        List.sort_uniq String.compare
+          (List.filter
+             (fun name -> not (List.mem name entry_names))
+             (Lowering.source_names lowering));
+      diagnostics;
+      assertions =
+        List.filter (fun (site : Site.t) -> site.kind = Assertion) sites;
+      model;
+    }
+  in
+  match analyse () with
+  | analysis -> Ok analysis
+  | exception Reject.Rejected diagnostic -> Error diagnostic
+
+let checkable analysis =
+  match analysis with
+  | { model = None; diagnostics; _ } ->
+      Error
+        (List.filter (fun (d : Diagnostic.t) -> d.severity = Error) diagnostics)
+  | { actions = []; root; _ } ->
+      Error
+        [
+          Diagnostic.error "no_actions"
+            (Printf.sprintf
+               "%s exports no action; an action has type t -> ... -> t" root);
+        ]
+  | { invariants = []; assertions = []; root; _ } ->
+      Error
+        [
+          Diagnostic.error "no_properties"
+            (Printf.sprintf
+               "%s has nothing to check; mark a predicate with \
+                let[@tla.invariant], pass --invariant Unit.predicate or use \
+                assert in an action"
+               root);
+        ]
+  | { model = Some model; _ } -> Ok model

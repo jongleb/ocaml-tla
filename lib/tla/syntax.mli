@@ -1,0 +1,20 @@
+(** The TLA+ expressions the emitter needs, printed fully parenthesized. *)
+type t =
+  | Name of string
+  | Integer of int
+  | Text of string
+  | Truth of bool
+  | Let of (string * t) list * t
+  | If of t * t * t
+  | Infix of string * t * t
+  | Prefix of string * t
+  | Apply of string * t list
+  | Sequence of t list
+  | Record of (string * t) list
+  | Except of t * (string * t) list
+  | Member of t * string
+  | Item of t * int  (** Counted from 1. *)
+  | Set of t list
+  | Exists of (string * t) list * t
+
+val print : Format.formatter -> t -> unit

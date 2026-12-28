@@ -1,0 +1,21 @@
+(executable
+ (name generate)
+ (modules generate))
+
+(rule
+ (with-stdout-to
+  generated_models.ml
+  (run ./generate.exe models)))
+
+(rule
+ (with-stdout-to
+  generated_harness.ml
+  (run ./generate.exe harness)))
+
+(library
+ (name generated)
+ (wrapped false)
+ (modules generated_models generated_harness)
+ (libraries test_support)
+ (flags
+  (:standard -w -a)))

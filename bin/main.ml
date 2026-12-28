@@ -147,10 +147,10 @@ let () =
       `P
         "The state is $(b,type t) or a type marked [@tla.state]; the start is \
          $(b,init) or a value marked [@tla.init]. Every exported function \
-         $(b,t -> ... -> t) is an action; bool, unit, constant variants and \
-         their products are enumerated, int parameters need a domain. \
-         Properties are predicates marked [@tla.invariant], --invariant \
-         arguments and reachable assertions.";
+         $(b,t -> ... -> t) is an action; its parameters take all their \
+         values, and those containing an int need a domain. Properties are \
+         predicates marked [@tla.invariant], --invariant arguments and \
+         reachable assertions.";
     ]
   in
   let info name doc = Cmd.info name ~doc ~exits ~man in

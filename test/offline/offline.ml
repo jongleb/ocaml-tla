@@ -253,8 +253,10 @@ let unsupported =
        let keep s = let (X n | Y n) = X s.n in { n }";
     case "partial let over constants" "[partial_match]"
       "let keep s = let (0 | 1) = s.n in s";
-    case "guards" "[unsupported_pattern]"
-      "let keep s = match s.n = 0 with b when b -> s | _ -> s";
+    case "partial match over guards" "[partial_match]"
+      "let keep s = match s.n = 0 with b when b -> s";
+    case "unsupported code in a guard" "Stdlib.(*)"
+      "let keep s = match s.n with n when n * 2 = 0 -> s | _ -> s";
     case "or patterns over exceptions" "[unsupported_pattern]"
       "let keep s = match s.n with 0 | exception Not_found -> s | _ -> s";
     case "strings" "[unsupported_type]"
@@ -294,8 +296,19 @@ let unsupported =
     rejects "optional integers as inputs"
       (around
          "let keep (s : t) (n : int option) : t = if n = None then s else s")
-      [ "[missing_domain]"; "int option" ]
+      [ "[missing_domain]"; "int option, which contains an int" ]
       ~command:[ "emit"; "m.cmt" ];
+    rejects "a domain without integers"
+      (around
+         "let keep (s : t) (n : bool option) : t = if n = None then s else s\n\
+          [@@tla.domain (\"n\", [ 1 ])]")
+      [ "[invalid_domain]"; "contains no int" ];
+    rejects "too many nested integers"
+      (around
+         "let keep (s : t) (n : int * int * int * int * int) : t =\n\
+          let _ = n in s\n\
+          [@@tla.domain (\"n\", [ 1; 2; 3; 4; 5; 6; 7 ])]")
+      [ "[domain_too_large]"; "16807" ];
     rejects "T08 eager output"
       (around "let keep s = { n = s.n }\nlet () = print_endline \"x\"")
       [ "[unsafe_initialization]"; "print_endline" ];

@@ -96,8 +96,8 @@ dune exec ocaml-tla -- check examples/bank.ml --invariant Bank_policy.non_negati
 | Actions | every exported `t -> ... -> t`; `let[@tla.action]` insists on it, `let[@tla.ignore]` opts out |
 | Properties | `let[@tla.invariant]` predicates, `--invariant Unit.value`, and `assert` in reachable code |
 
-`bool`, `unit`, constant variants, and tuples and records of them are tried with
-all their values. Every `int` parameter needs a list:
+Parameters are tried with all their values. One that is or contains an `int`,
+such as `int option`, needs a list of integers to use:
 
 ```ocaml
 let withdraw s amount = ...
@@ -157,16 +157,16 @@ With `(lang dune 3.21)`, this fails `dune runtest` when a property breaks:
 ## Supported OCaml
 
 Supported: `unit`, `bool`, `int`, `option`, variants with or without data, tuples,
-immutable records; `let`, `if`, exhaustive `match` with nested and or-patterns,
-record updates, direct calls between modules; `+`, `-`, comparisons, `=`, `<>`,
-`not`, `&&`, `||`, `assert`.
+immutable records; `let`, `if`, exhaustive `match` with nested patterns, `|`, `as`
+and `when`, record updates, direct calls between modules; `+`, `-`, comparisons,
+`=`, `<>`, `not`, `&&`, `||`, `assert`.
 
 Anything else that an action, `init` or a property reaches is refused, with its
 location and call chain. That includes mutation, recursion, exceptions, closures,
 labeled arguments, strings, floats, lists, recursive and parameterized types other
-than `option`, inline records, labeled tuples, `as` patterns, guards, functors and
-multiplication. Such code is fine where the model does not reach it, as long as
-loading the module does not run it.
+than `option`, inline records, labeled tuples, functors and multiplication. Such
+code is fine where the model does not reach it, as long as loading the module does
+not run it.
 
 Integers are checked against -1,000,000..1,000,000 at every step. Leaving that
 range ends the check as inconclusive. Deadlock is not reported.

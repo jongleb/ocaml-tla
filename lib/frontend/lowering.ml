@@ -156,6 +156,15 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
       (what ^ " patterns are not supported")
   in
   let several env patterns = List.fold_left_map (pattern t) env patterns in
+  let name env id =
+    let key = Ident.unique_name id in
+    let binder =
+      match Locals.find_opt key env.locals with
+      | Some bound_by_the_other_side -> bound_by_the_other_side
+      | None -> fresh t (Ident.name id)
+    in
+    ({ env with locals = Locals.add key binder env.locals }, binder)
+  in
   let tagged type_name name patterns =
     let env, arguments = several env patterns in
     (env, Expr.Tagged { type_name; name; arguments })
@@ -169,13 +178,8 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
   let ty = lower_type env source.pat_loc source.pat_type in
   match (Pattern_name.of_pattern source, source.pat_desc, ty) with
   | Some id, _, _ ->
-      let binder =
-        match Locals.find_opt (Ident.unique_name id) env.locals with
-        | Some bound_by_the_other_side -> bound_by_the_other_side
-        | None -> fresh t (Ident.name id)
-      in
-      ( { env with locals = Locals.add (Ident.unique_name id) binder env.locals },
-        Bind binder )
+      let env, binder = name env id in
+      (env, Bind binder)
   | None, Tpat_any, _ -> (env, Wildcard)
   | None, Tpat_construct (_, _, [], None), Unit -> (env, Wildcard)
   | None, Tpat_construct (_, { cstr_name; _ }, [], None), Bool ->
@@ -202,7 +206,15 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
       let fields = Option.value ~default:[] (Compat.record_pattern source) in
       let env, patterns = several env (List.map snd fields) in
       (env, Fields (record, List.combine (List.map fst fields) patterns))
-  | None, Tpat_alias _, _ -> unsupported "alias"
+  | None, Tpat_alias _, _ ->
+      Option.fold
+        ~none:(fun () -> unsupported "these")
+        ~some:(fun (inner, id) () ->
+          let env, inner = pattern t env inner in
+          let env, binder = name env id in
+          (env, Expr.Named (inner, binder)))
+        (Compat.alias_pattern source)
+        ()
   | None, Tpat_or (first, second, _), _ ->
       let env, first = pattern t env first in
       let env, second = pattern t env second in
@@ -372,12 +384,8 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
           descend body
       | Some _ | None -> unsupported "this expression is")
 
-and case : type k. t -> env -> k Typedtree.case -> Expr.pattern * Expr.t =
+and case : type k. t -> env -> k Typedtree.case -> Expr.case =
  fun t env source ->
-  Option.iter
-    (fun (guard : Typedtree.expression) ->
-      fail env guard.exp_loc "unsupported_pattern" "guards are not supported")
-    source.c_guard;
   let rec value_pattern : type k.
       env -> k Typedtree.general_pattern -> env * Expr.pattern =
    fun env source ->
@@ -401,8 +409,12 @@ and case : type k. t -> env -> k Typedtree.case -> Expr.pattern * Expr.t =
     | Tpat_array _ as pat_desc -> pattern t env { source with pat_desc }
     | Tpat_lazy _ as pat_desc -> pattern t env { source with pat_desc }
   in
-  let inner, lowered = value_pattern env source.c_lhs in
-  (lowered, lower t inner source.c_rhs)
+  let inner, pattern = value_pattern env source.c_lhs in
+  {
+    pattern;
+    guard = Option.map (lower t inner) source.c_guard;
+    body = lower t inner source.c_rhs;
+  }
 
 and apply t env source callee arguments =
   let location = source.exp_loc in
@@ -524,8 +536,8 @@ and define t env location (binding : Program.binding) instance_type =
           let env, lowered = pattern t env source in
           match lowered with
           | Bind binder -> (env, (binder, None))
-          | Wildcard | Boolean _ | Integer _ | Nullary _ | Either _ | Tagged _
-          | Components _ | Fields _ ->
+          | Wildcard | Boolean _ | Integer _ | Nullary _ | Named _ | Either _
+          | Tagged _ | Components _ | Fields _ ->
               let binder = fresh t "argument" in
               let ty = lower_type env source.pat_loc source.pat_type in
               let value : Expr.t =
@@ -560,7 +572,7 @@ and define t env location (binding : Program.binding) instance_type =
           let scrutinee : Expr.t =
             { desc = Variable binder; ty = cases_type; span = Reject.span loc }
           in
-          let ty = (snd (List.hd cases)).ty in
+          let ty = (List.hd cases).body.ty in
           ( List.map fst lowered @ [ binder ],
             { desc = Match (scrutinee, cases); ty; span = Reject.span loc } )
       | `Cases (Tfunction_body body) ->

@@ -72,62 +72,63 @@ and component = function
 
 let multiply a b = if a <> 0 && b > max_int / a then max_int else a * b
 
-let rec cardinality = function
+let rec cardinality ~integers = function
   | Unit -> Finite 1
   | Bool -> Finite 2
-  | Int -> Needs_domain
+  | Int -> integers
   | Variant { constructors = _, rest; _ } -> Finite (1 + List.length rest)
-  | Sum { cases = first, rest; _ } -> total (first :: rest)
-  | Option ty -> total (option_cases ty)
-  | Record { fields; _ } -> product (List.map snd fields)
-  | Tuple types -> product types
+  | Sum { cases = first, rest; _ } -> total ~integers (first :: rest)
+  | Option ty -> total ~integers (option_cases ty)
+  | Record { fields; _ } -> product ~integers (List.map snd fields)
+  | Tuple types -> product ~integers types
 
-and total cases =
+and total ~integers cases =
   let add a b = if a > max_int - b then max_int else a + b in
   List.fold_left
     (fun total { payload; _ } ->
-      match (total, product payload) with
+      match (total, product ~integers payload) with
       | Finite a, Finite b -> Finite (add a b)
       | Needs_domain, _ | _, Needs_domain -> Needs_domain)
     (Finite 0) cases
 
-and product types =
+and product ~integers types =
   List.fold_left
     (fun total ty ->
-      match (total, cardinality ty) with
+      match (total, cardinality ~integers ty) with
       | Finite a, Finite b -> Finite (multiply a b)
       | Needs_domain, _ | _, Needs_domain -> Needs_domain)
     (Finite 1) types
 
-let rec enumerate = function
+let rec enumerate ~integers = function
   | Unit -> [ Value.Unit ]
   | Bool -> [ Value.Bool false; Value.Bool true ]
-  | Int -> []
+  | Int -> integers
   | Variant { variant_name; constructors = first, rest; _ } ->
       List.map
         (fun name -> Value.Constructor { type_name = variant_name; name })
         (first :: rest)
-  | Sum { sum_name; cases = first, rest; _ } -> tagged sum_name (first :: rest)
-  | Option ty -> tagged option_name (option_cases ty)
+  | Sum { sum_name; cases = first, rest; _ } ->
+      tagged ~integers sum_name (first :: rest)
+  | Option ty -> tagged ~integers option_name (option_cases ty)
   | Record { fields; _ } ->
       List.map
         (fun values -> Value.Record (List.combine (List.map fst fields) values))
-        (combinations (List.map snd fields))
+        (combinations ~integers (List.map snd fields))
   | Tuple types ->
-      List.map (fun values -> Value.Tuple values) (combinations types)
+      List.map (fun values -> Value.Tuple values) (combinations ~integers types)
 
-and tagged type_name cases =
+and tagged ~integers type_name cases =
   List.concat_map
     (fun { case_name = name; payload } ->
       List.map
         (fun arguments -> Value.Tagged { type_name; name; arguments })
-        (combinations payload))
+        (combinations ~integers payload))
     cases
 
-and combinations = function
+and combinations ~integers = function
   | [] -> [ [] ]
   | ty :: rest ->
-      let tails = combinations rest in
+      let tails = combinations ~integers rest in
       List.concat_map
         (fun head -> List.map (fun tail -> head :: tail) tails)
-        (enumerate ty)
+        (enumerate ~integers ty)

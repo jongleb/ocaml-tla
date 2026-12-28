@@ -161,31 +161,36 @@ let run request =
             domains
         in
         let size, domain =
-          match (ty, explicit, Ty.cardinality ty) with
-          | Int, Some { values; _ }, _ -> (List.length values, Values values)
-          | Int, None, _ ->
-              ( 1,
-                Missing
-                  (Printf.sprintf
-                     "parameter %s of %s is an int without a domain; add \
-                      [@@tla.domain (\"%s\", [...])] or --domain %s.%s=..."
-                     name binding.qualified name (short_name binding) name) )
-          | _, Some { location; _ }, _ ->
+          let within ~integers count =
+            match Ty.cardinality ~integers:count ty with
+            | Needs_domain ->
+                ( 1,
+                  Missing
+                    (Printf.sprintf
+                       "parameter %s of %s %s without a domain; add \
+                        [@@tla.domain (\"%s\", [...])] or --domain %s.%s=..."
+                       name binding.qualified
+                       (match ty with
+                       | Int -> "is an int"
+                       | _ ->
+                           "has type " ^ Ty.to_string ty
+                           ^ ", which contains an int,")
+                       name (short_name binding) name) )
+            | Finite size ->
+                ( size,
+                  if size > argument_limit then Values []
+                  else Values (Ty.enumerate ~integers ty) )
+          in
+          match (explicit, Ty.cardinality ~integers:Needs_domain ty) with
+          | Some { location; _ }, Finite _ ->
               Reject.fail ?location "invalid_domain"
                 (Printf.sprintf
-                   "%s of %s is not an int; its values are listed automatically"
+                   "%s of %s contains no int; its values are listed \
+                    automatically"
                    name binding.qualified)
-          | _, None, Needs_domain ->
-              ( 1,
-                Missing
-                  (Printf.sprintf
-                     "parameter %s of %s has type %s, which contains an int; \
-                      add a wrapper taking the integers directly"
-                     name binding.qualified (Ty.to_string ty)) )
-          | _, None, Finite size ->
-              ( size,
-                if size > argument_limit then Values []
-                else Values (Ty.enumerate ty) )
+          | Some { values; _ }, Needs_domain ->
+              within ~integers:values (Finite (List.length values))
+          | None, _ -> within ~integers:[] Needs_domain
         in
         (size, (ty, { name; type_name = Ty.to_string ty; domain }))
       in

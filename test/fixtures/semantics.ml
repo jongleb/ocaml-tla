@@ -191,3 +191,34 @@ module Alternatives = struct
     | Empty | Closed -> true
     | One side | Many (side, _) -> amount side < 3
 end
+
+module Guards = struct
+  type level = Low of int | High of int
+  type t = { level : level; steps : int * int }
+  type change = Up of int | Jump of (int * bool) option
+
+  let fst_of (a, _) = a
+  let init = { level = Low 0; steps = (0, 0) }
+
+  let next s =
+    match s with
+    | { level = Low n as same; steps = (a, b) as steps } when n + 1 < a + b ->
+        { level = (if n = 0 then High a else same); steps = (b, fst_of steps) }
+    | { level = (Low n | High n) as level; steps = a, _ } when n < 2 && a < 3 ->
+        { level = (match level with Low _ -> High (n + 1) | High _ -> Low (n + 1));
+          steps = (a + 1, n) }
+    | { level = High n; _ } when n = 2 -> { s with level = Low 0 }
+    | _ -> s
+
+  let[@tla.ignore] tight n = match n with n when 1_000_000 + n > 0 -> n | _ -> 0
+
+  let change s (how : change) =
+    match how with
+    | Up n when n < 0 -> { s with level = High (tight n) }
+    | Up n -> { s with level = Low n }
+    | Jump (Some (n, true)) when n > 0 -> { s with steps = (n, 0) }
+    | Jump _ -> s
+  [@@tla.domain ("how", [ -1; 0; 2 ])]
+
+  let[@tla.invariant] low s = match s.level with High n when n > 1 -> false | _ -> true
+end

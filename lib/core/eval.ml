@@ -17,6 +17,8 @@ let rec bind pattern value env =
   | Boolean expected, Bool actual ->
       if Bool.equal expected actual then Some env else None
   | Integer expected, Int actual -> if expected = actual then Some env else None
+  | Named (inner, { id; _ }), _ ->
+      Option.map (Bindings.add id value) (bind inner value env)
   | Either (first, second), _ -> (
       match bind first value env with
       | Some env -> Some env
@@ -99,15 +101,22 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
       eval functions env (if condition then yes else no)
   | Match (scrutinee, cases) ->
       let* value = eval functions env scrutinee in
-      let matching (pattern, body) =
-        Option.map (fun env -> (env, body)) (bind pattern value env)
+      let rec choose = function
+        | [] -> ill_typed "partial match"
+        | ({ pattern; guard; body } : Expr.case) :: rest -> (
+            match (bind pattern value env, guard) with
+            | None, _ -> choose rest
+            | Some env, None -> eval functions env body
+            | Some env, Some guard -> (
+                let* holds = eval functions env guard in
+                match holds with
+                | Bool true -> eval functions env body
+                | Bool false -> choose rest
+                | Unit | Int _ | Constructor _ | Tagged _ | Tuple _ | Record _
+                  ->
+                    ill_typed "expected a boolean"))
       in
-      let env, body =
-        match List.find_map matching cases with
-        | Some selected -> selected
-        | None -> ill_typed "partial match"
-      in
-      eval functions env body
+      choose cases
   | Construct { type_name; name; arguments } ->
       Result.map
         (fun arguments -> Value.Tagged { type_name; name; arguments })

@@ -40,5 +40,5 @@ val option_name : string
 val option_cases : t -> case list
 val to_string : t -> string
 val multiply : int -> int -> int
-val cardinality : t -> cardinality
-val enumerate : t -> Value.t list
+val cardinality : integers:cardinality -> t -> cardinality
+val enumerate : integers:Value.t list -> t -> Value.t list

@@ -9,6 +9,7 @@ type pattern =
   | Tagged of { type_name : string; name : string; arguments : pattern list }
   | Components of pattern list
   | Fields of Ty.record * (string * pattern) list
+  | Named of pattern * binder
   | Either of pattern * pattern  (** Both bind the same variables. *)
 
 type comparison =
@@ -26,7 +27,7 @@ and desc =
   | Variable of binder
   | Let of (pattern * t) list * t  (** Simultaneous, irrefutable bindings. *)
   | If of t * t * t
-  | Match of t * (pattern * t) list  (** Total, tried in order. *)
+  | Match of t * case list  (** Total, tried in order. *)
   | Construct of { type_name : string; name : string; arguments : t list }
   | Tuple of t list
   | Record of (string * t) list
@@ -42,3 +43,5 @@ and desc =
   | Call of string * t list
   | Assert of Site.t * t
   | Fail of Site.t  (** [assert false]. *)
+
+and case = { pattern : pattern; guard : t option; body : t }

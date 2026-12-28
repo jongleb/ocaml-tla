@@ -135,6 +135,38 @@ let alternatives =
             Printf.sprintf "Many (%s, %s)" (side s) (option integer n));
     }
 
+let guards =
+  let open Semantics.Guards in
+  let integer n = if n < 0 then Printf.sprintf "(%d)" n else string_of_int n in
+  let level = function
+    | Low n -> "Low " ^ integer n
+    | High n -> "High " ^ integer n
+  in
+  let domain = [ -1; 0; 2 ] in
+  let changed name how = ("change (" ^ name ^ ")", fun s -> change s how) in
+  semantics "Guards"
+    {
+      Native.init;
+      actions =
+        ("next", next)
+        :: changed "Jump None" (Jump None)
+        :: List.concat_map
+             (fun n ->
+               changed ("Up " ^ integer n) (Up n)
+               :: List.map
+                    (fun on ->
+                      changed
+                        (Printf.sprintf "Jump (Some (%d, %b))" n on)
+                        (Jump (Some (n, on))))
+                    [ false; true ])
+             domain;
+      properties = [ (property "Guards.low", low) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ level = %s; steps = (%d, %d) }" (level s.level)
+            (fst s.steps) (snd s.steps));
+    }
+
 let products =
   let open Semantics.Products in
   let color = function Red -> "Red" | Green -> "Green" in
@@ -337,6 +369,7 @@ let all =
     orders;
     mixed_payloads;
     alternatives;
+    guards;
     semantics "Options"
       Semantics.Options.
         {

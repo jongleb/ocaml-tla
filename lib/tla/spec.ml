@@ -117,6 +117,7 @@ let of_model (model : Model.t) =
     | Boolean true -> [ value ]
     | Boolean false -> [ Prefix ("~", value) ]
     | Integer n -> [ Infix ("=", value, Encoding.value (Int n)) ]
+    | Named (inner, _) -> tests inner value
     | Either (first, second) -> (
         match (tests first value, tests second value) with
         | [], _ | _, [] -> []
@@ -131,6 +132,7 @@ let of_model (model : Model.t) =
   and bound (pattern : Expr.pattern) value =
     match pattern with
     | Wildcard | Boolean _ | Integer _ | Nullary _ -> []
+    | Named (inner, b) -> (binder b, value) :: bound inner value
     | Either (first, second) -> (
         match tests first value with
         | [] -> bound first value
@@ -178,7 +180,7 @@ let of_model (model : Model.t) =
                   match (pattern : Expr.pattern) with
                   | Bind b -> binding [ (binder b, value) ] (rest ())
                   | Wildcard | Boolean _ | Integer _ | Nullary _ -> rest ()
-                  | Either _ | Tagged _ | Components _ | Fields _ ->
+                  | Named _ | Either _ | Tagged _ | Components _ | Fields _ ->
                       named "m" value (fun value ->
                           binding (bound pattern value) (rest ())))
               | _ -> translate body
@@ -197,15 +199,40 @@ let of_model (model : Model.t) =
             named "m" (List.hd values) (fun value ->
                 let rec choose = function
                   | [] -> Pure (Text "unreachable")
-                  | (pattern, body) :: rest -> (
-                      let body =
-                        binding (bound pattern value) (translate body)
+                  | ({ pattern; guard; body } : Expr.case) :: rest -> (
+                      let matches = tests pattern value in
+                      let inside code = binding (bound pattern value) code in
+                      let either_way others =
+                        branches
+                          (inside
+                             (siblings
+                                (List.map translate (Option.to_list guard))
+                                (fun holds ->
+                                  branches (translate body) others
+                                    (fun yes no -> If (all_of holds, yes, no)))))
+                          others
+                          (fun yes no ->
+                            match matches with
+                            | [] -> yes
+                            | _ -> If (all_of matches, yes, no))
                       in
-                      match (tests pattern value, rest) with
-                      | [], _ | _, [] -> body
-                      | matches, _ :: _ ->
-                          branches body (choose rest) (fun yes no ->
-                              If (all_of matches, yes, no)))
+                      match (guard, matches, rest) with
+                      | None, [], _ | None, _, [] -> inside (translate body)
+                      | None, _, _ ->
+                          branches
+                            (inside (translate body))
+                            (choose rest)
+                            (fun yes no -> If (all_of matches, yes, no))
+                      | Some _, _, _ -> (
+                          let name = reserve "rest" in
+                          let define code body =
+                            binding [ (name, code) ] body
+                          in
+                          match choose rest with
+                          | Pure code ->
+                              define code (either_way (Pure (Name name)))
+                          | Checked code ->
+                              define code (either_way (Checked (Name name)))))
                 in
                 choose cases))
     | Construct { type_name; name; arguments } ->

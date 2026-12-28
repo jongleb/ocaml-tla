@@ -1,6 +1,10 @@
 open Ocaml_tla_core
 
-type override = { action : string; parameter : string; values : int list }
+type override = {
+  action : string;
+  parameter : string;
+  values : Annotation.literal list;
+}
 
 type request = {
   unit : Compiled_unit.t;
@@ -91,7 +95,7 @@ let run request =
               Some
                 {
                   Annotation.parameter;
-                  values = Annotation.integers subject values;
+                  values = Annotation.checked_values subject values;
                   location = None;
                 })
             else None)
@@ -160,37 +164,62 @@ let run request =
               String.equal domain.parameter name)
             domains
         in
-        let size, domain =
-          let within ~integers count =
-            match Ty.cardinality ~integers:count ty with
-            | Needs_domain ->
-                ( 1,
-                  Missing
-                    (Printf.sprintf
-                       "parameter %s of %s %s without a domain; add \
-                        [@@tla.domain (\"%s\", [...])] or --domain %s.%s=..."
-                       name binding.qualified
-                       (match ty with
-                       | Int -> "is an int"
-                       | _ ->
-                           "has type " ^ Ty.to_string ty
-                           ^ ", which contains an int,")
-                       name (short_name binding) name) )
-            | Finite size ->
-                ( size,
-                  if size > argument_limit then Values []
-                  else Values (Ty.enumerate ~integers ty) )
+        let given (source : Ty.source) =
+          let belongs (value : Value.t) =
+            match (source, value) with
+            | Integers, Int _ | Strings, String _ -> true
+            | _ -> false
           in
-          match (explicit, Ty.cardinality ~integers:Needs_domain ty) with
-          | Some { location; _ }, Finite _ ->
+          Option.fold ~none:[]
+            ~some:(fun ({ values; _ } : Annotation.domain) ->
+              List.filter belongs values)
+            explicit
+        in
+        let sources = Ty.sources ty in
+        if List.mem Ty.Lists sources then
+          Reject.fail ~location "unsupported_parameter"
+            (Printf.sprintf
+               "parameter %s of %s contains a list; add a wrapper that builds \
+                it, or mark it [@tla.ignore]"
+               name binding.qualified);
+        Option.iter
+          (fun ({ values; location; _ } : Annotation.domain) ->
+            if List.length values <> List.length (List.concat_map given sources)
+            then
               Reject.fail ?location "invalid_domain"
                 (Printf.sprintf
-                   "%s of %s contains no int; its values are listed \
-                    automatically"
-                   name binding.qualified)
-          | Some { values; _ }, Needs_domain ->
-              within ~integers:values (Finite (List.length values))
-          | None, _ -> within ~integers:[] Needs_domain
+                   "%s of %s has type %s, which does not contain all these \
+                    values; list only its integers and strings"
+                   name binding.qualified (Ty.to_string ty)))
+          explicit;
+        let size, domain =
+          match List.filter (fun source -> given source = []) sources with
+          | [] ->
+              let size =
+                Ty.size ~count:(fun source -> List.length (given source)) ty
+              in
+              ( size,
+                if size > argument_limit then Values []
+                else Values (Ty.enumerate ~values:given ty) )
+          | missing :: _ ->
+              let kind =
+                match missing with
+                | Integers -> "an int"
+                | Strings -> "a string"
+                | Lists -> "a list"
+              in
+              ( 1,
+                Missing
+                  (Printf.sprintf
+                     "parameter %s of %s %s without a domain; add \
+                      [@@tla.domain (\"%s\", [...])] or --domain %s.%s=..."
+                     name binding.qualified
+                     (match ty with
+                     | Int | String -> "is " ^ kind
+                     | _ ->
+                         Printf.sprintf "has type %s, which contains %s,"
+                           (Ty.to_string ty) kind)
+                     name (short_name binding) name) )
         in
         (size, (ty, { name; type_name = Ty.to_string ty; domain }))
       in

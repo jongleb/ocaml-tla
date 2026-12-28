@@ -14,6 +14,9 @@ type t =
   | Except of t * (string * t) list
   | Member of t * string
   | Item of t * int  (** Counted from 1. *)
+  | At of t * t
+  | Iterate of { name : string; index : string; last : t; body : t }
+      (** The value at [last] of a function defined by recursion from 0. *)
   | Set of t list
   | Exists of (string * t) list * t
 

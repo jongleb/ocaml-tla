@@ -1,5 +1,6 @@
 (** The [tla.*] attributes of one declaration. *)
 
+type literal = Number of int | Text of string
 type role = Automatic | Action | Invariant | Init | Ignored
 
 type domain = {
@@ -15,7 +16,7 @@ val binding : Parsetree.attributes -> binding
 val state : Parsetree.attributes -> mark
 val model : Parsetree.attributes -> mark
 
-val integers :
-  ?location:Location.t -> string -> int list -> Ocaml_tla_core.Value.t list
+val checked_values :
+  ?location:Location.t -> string -> literal list -> Ocaml_tla_core.Value.t list
 
 val reject_misplaced : Compiled_unit.t -> unit

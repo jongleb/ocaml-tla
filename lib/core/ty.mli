@@ -2,6 +2,8 @@ type t =
   | Unit
   | Bool
   | Int
+  | String  (** Opaque: compared for equality only. *)
+  | List of t
   | Variant of variant  (** Every constructor is constant. *)
   | Sum of sum
   | Option of t
@@ -29,10 +31,8 @@ and record = {
   fields : (string * t) list;
 }
 
-(** How many values a type has. *)
-type cardinality =
-  | Finite of int  (** Saturates at [max_int]. *)
-  | Needs_domain  (** The type contains an [int]. *)
+(** What gives a type more values than can be listed. *)
+type source = Integers | Strings | Lists
 
 val equal : t -> t -> bool
 val key : t -> string
@@ -40,5 +40,11 @@ val option_name : string
 val option_cases : t -> case list
 val to_string : t -> string
 val multiply : int -> int -> int
-val cardinality : integers:cardinality -> t -> cardinality
-val enumerate : integers:Value.t list -> t -> Value.t list
+
+val sources : t -> source list
+(** Without duplicates; empty when every value can be listed. *)
+
+val size : count:(source -> int) -> t -> int
+(** Saturates at [max_int]. *)
+
+val enumerate : values:(source -> Value.t list) -> t -> Value.t list

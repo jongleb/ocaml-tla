@@ -1,5 +1,6 @@
 open Ocaml_tla_core
 
+type literal = Number of int | Text of string
 type role = Automatic | Action | Invariant | Init | Ignored
 
 type domain = {
@@ -29,37 +30,42 @@ let unsupported (attribute : Parsetree.attribute) expected =
     (Printf.sprintf "[@%s] is not supported here; expected %s"
        attribute.attr_name.txt expected)
 
-let integers ?location subject numbers =
-  if numbers = [] then
+let checked_values ?location subject literals =
+  if literals = [] then
     Reject.fail ?location "empty_domain"
       (Printf.sprintf "the domain of %s is empty" subject);
-  let checked n =
-    match Safe_int.of_int n with
-    | Some n -> Value.Int n
-    | None ->
-        Reject.fail ?location "literal_out_of_range"
-          (Printf.sprintf "%d in the domain of %s is outside %d..%d" n subject
-             Safe_int.minimum Safe_int.maximum)
+  let checked = function
+    | Text text -> Value.String text
+    | Number n -> (
+        match Safe_int.of_int n with
+        | Some n -> Value.Int n
+        | None ->
+            Reject.fail ?location "literal_out_of_range"
+              (Printf.sprintf "%d in the domain of %s is outside %d..%d" n
+                 subject Safe_int.minimum Safe_int.maximum))
   in
   List.rev
     (List.fold_left
        (fun kept value -> if List.mem value kept then kept else value :: kept)
-       [] (List.map checked numbers))
+       []
+       (List.map checked literals))
 
 let binding attributes =
   let domain (attribute : Parsetree.attribute) =
     let location = attribute.attr_loc in
     let malformed () =
       Reject.fail ~location "malformed_attribute"
-        "expected [@@tla.domain (\"parameter\", [1; 2; 3])] with integer \
-         literals"
+        "expected [@@tla.domain (\"parameter\", [1; 2; 3])] with integer or \
+         string literals"
     in
-    let integer (expression : Parsetree.expression) =
+    let literal (expression : Parsetree.expression) =
       match expression.pexp_desc with
       | Pexp_constant { pconst_desc = Pconst_integer (digits, None); _ } -> (
           match int_of_string_opt digits with
-          | Some n -> n
+          | Some n -> Number n
           | None -> malformed ())
+      | Pexp_constant { pconst_desc = Pconst_string (text, _, _); _ } ->
+          Text text
       | _ -> malformed ()
     in
     let rec elements (expression : Parsetree.expression) =
@@ -67,7 +73,7 @@ let binding attributes =
       | Pexp_construct ({ txt = Lident "[]"; _ }, None) -> []
       | Pexp_construct ({ txt = Lident "::"; _ }, Some cell) -> (
           match Compat.tuple_syntax cell with
-          | Some (Unlabeled [ head; tail ]) -> integer head :: elements tail
+          | Some (Unlabeled [ head; tail ]) -> literal head :: elements tail
           | Some _ | None -> malformed ())
       | _ -> malformed ()
     in
@@ -83,7 +89,7 @@ let binding attributes =
       ] ->
           {
             parameter;
-            values = integers ~location parameter (elements values);
+            values = checked_values ~location parameter (elements values);
             location = Some location;
           }
       | _ -> malformed ()

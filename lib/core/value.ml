@@ -2,6 +2,8 @@ type t =
   | Unit
   | Bool of bool
   | Int of Safe_int.t
+  | String of string
+  | List of t list
   | Constructor of { type_name : string; name : string }
   | Tagged of { type_name : string; name : string; arguments : t list }
   | Tuple of t list
@@ -11,6 +13,8 @@ let rec to_ocaml = function
   | Unit -> "()"
   | Bool b -> string_of_bool b
   | Int n -> string_of_int (n :> int)
+  | String text -> Printf.sprintf "%S" text
+  | List values -> "[" ^ String.concat "; " (List.map to_ocaml values) ^ "]"
   | Constructor { name; _ } | Tagged { name; arguments = []; _ } -> name
   | Tagged { name; arguments = [ argument ]; _ } ->
       name ^ " " ^ to_argument argument
@@ -29,6 +33,8 @@ let rec to_json = function
   | Unit -> `String "()"
   | Bool b -> `Bool b
   | Int n -> `Int (n :> int)
+  | String text -> `String text
+  | List values -> `List (List.map to_json values)
   | Constructor { name; _ } | Tagged { name; arguments = []; _ } -> `String name
   | Tagged { name; arguments; _ } ->
       `Assoc [ (name, `List (List.map to_json arguments)) ]

@@ -23,6 +23,12 @@ let rec bind pattern value env =
       match bind first value env with
       | Some env -> Some env
       | None -> bind second value env)
+  | Text expected, String actual ->
+      if String.equal expected actual then Some env else None
+  | Empty_list, List [] -> Some env
+  | Empty_list, List (_ :: _) | Cons _, List [] -> None
+  | Cons (head, tail), List (first :: rest) ->
+      all [ head; tail ] [ first; List rest ]
   | Nullary { name; _ }, Constructor actual ->
       if String.equal name actual.name then Some env else None
   | Tagged { name; arguments; _ }, Tagged actual ->
@@ -32,8 +38,9 @@ let rec bind pattern value env =
   | Fields (_, fields), Record values ->
       all (List.map snd fields)
         (List.map (fun (name, _) -> List.assoc name values) fields)
-  | (Boolean _ | Integer _ | Nullary _ | Tagged _ | Components _ | Fields _), _
-    ->
+  | ( ( Boolean _ | Integer _ | Text _ | Empty_list | Cons _ | Nullary _
+      | Tagged _ | Components _ | Fields _ ),
+      _ ) ->
       ill_typed "pattern does not fit its value"
 
 let rec call functions id arguments =
@@ -57,7 +64,8 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
     let* value = eval functions env expr in
     match value with
     | Bool b -> Ok b
-    | Unit | Int _ | Constructor _ | Tagged _ | Tuple _ | Record _ ->
+    | Unit | Int _ | String _ | List _ | Constructor _ | Tagged _ | Tuple _
+    | Record _ ->
         ill_typed "expected a boolean"
   in
   let siblings exprs =
@@ -112,8 +120,8 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
                 match holds with
                 | Bool true -> eval functions env body
                 | Bool false -> choose rest
-                | Unit | Int _ | Constructor _ | Tagged _ | Tuple _ | Record _
-                  ->
+                | Unit | Int _ | String _ | List _ | Constructor _ | Tagged _
+                | Tuple _ | Record _ ->
                     ill_typed "expected a boolean"))
       in
       choose cases
@@ -121,6 +129,35 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
       Result.map
         (fun arguments -> Value.Tagged { type_name; name; arguments })
         (siblings arguments)
+  | List exprs -> Result.map (fun values -> Value.List values) (siblings exprs)
+  | Append (a, b) -> (
+      let* values = siblings [ a; b ] in
+      match values with
+      | [ List a; List b ] -> Ok (Value.List (a @ b))
+      | _ -> ill_typed "expected two lists")
+  | Length list -> (
+      let* value = eval functions env list in
+      match value with
+      | List values ->
+          Option.fold
+            ~none:(fun () -> ill_typed "a list this long")
+            ~some:(fun n () -> Ok (Value.Int n))
+            (Safe_int.of_int (List.length values))
+            ()
+      | _ -> ill_typed "expected a list")
+  | Fold { list; initial; accumulator; item; step } -> (
+      let* values = siblings [ list; initial ] in
+      match values with
+      | [ List items; initial ] ->
+          List.fold_left
+            (fun reached value ->
+              let* reached = reached in
+              eval functions
+                (Bindings.add item.id value
+                   (Bindings.add accumulator.id reached env))
+                step)
+            (Ok initial) items
+      | _ -> ill_typed "expected a list")
   | Tuple exprs ->
       Result.map (fun values -> Value.Tuple values) (siblings exprs)
   | Record fields ->
@@ -141,7 +178,8 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
       let* value = eval functions env record in
       match value with
       | Record fields -> Ok (List.assoc name fields)
-      | Unit | Bool _ | Int _ | Constructor _ | Tagged _ | Tuple _ ->
+      | Unit | Bool _ | Int _ | String _ | List _ | Constructor _ | Tagged _
+      | Tuple _ ->
           ill_typed "expected a record")
   | Add (site, a, b) -> arithmetic site Safe_int.add a b
   | Subtract (site, a, b) -> arithmetic site Safe_int.subtract a b
@@ -149,7 +187,8 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
       let* value = eval functions env operand in
       match value with
       | Int n -> Ok (Value.Int (Safe_int.negate n))
-      | Unit | Bool _ | Constructor _ | Tagged _ | Tuple _ | Record _ ->
+      | Unit | Bool _ | String _ | List _ | Constructor _ | Tagged _ | Tuple _
+      | Record _ ->
           ill_typed "expected an integer")
   | Compare (Equal, a, b) ->
       let* values = siblings [ a; b ] in

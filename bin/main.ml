@@ -22,25 +22,43 @@ let () =
         let malformed = Error (text ^ ": expected ACTION.PARAMETER=1,2,3") in
         match String.split_on_char '=' text with
         | [ target; values ] -> (
-            let numbers =
+            let literal text : Annotation.literal option =
+              let length = String.length text in
+              if length >= 2 && text.[0] = '"' && text.[length - 1] = '"' then
+                Some (Text (String.sub text 1 (length - 2)))
+              else
+                Option.map
+                  (fun n -> Annotation.Number n)
+                  (int_of_string_opt text)
+            in
+            let literals =
               List.map
-                (fun value -> int_of_string_opt (String.trim value))
+                (fun value -> literal (String.trim value))
                 (if String.trim values = "" then []
                  else String.split_on_char ',' values)
             in
             match String.split_on_char '.' target with
             | [ action; parameter ]
               when action <> "" && parameter <> ""
-                   && not (List.mem None numbers) ->
+                   && not (List.mem None literals) ->
                 Ok
-                  { action; parameter; values = List.filter_map Fun.id numbers }
+                  {
+                    action;
+                    parameter;
+                    values = List.filter_map Fun.id literals;
+                  }
             | _ -> malformed)
         | _ -> malformed
       in
       Arg.Conv.make ~docv:"ACTION.PARAMETER=VALUES" ~parser:parse
         ~pp:(fun ppf (o : Analysis.override) ->
           Format.fprintf ppf "%s.%s=%s" o.action o.parameter
-            (String.concat "," (List.map string_of_int o.values)))
+            (String.concat ","
+               (List.map
+                  (function
+                    | Annotation.Number n -> string_of_int n
+                    | Text text -> "\"" ^ text ^ "\"")
+                  o.values)))
         ()
     in
     let make file module_path includes policies overrides format :
@@ -84,8 +102,8 @@ let () =
           value & opt_all override []
           & info [ "domain" ]
               ~doc:
-                "The integers to pass for one int parameter of an action, like \
-                 [@@tla.domain]. Repeatable.")
+                "The integers and quoted strings to use for one parameter of \
+                 an action, like [@@tla.domain]. Repeatable.")
       $ Arg.(
           value
           & vflag Commands.Text

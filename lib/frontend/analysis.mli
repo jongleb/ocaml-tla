@@ -2,7 +2,11 @@
 
 open Ocaml_tla_core
 
-type override = { action : string; parameter : string; values : int list }
+type override = {
+  action : string;
+  parameter : string;
+  values : Annotation.literal list;
+}
 
 type request = {
   unit : Compiled_unit.t;

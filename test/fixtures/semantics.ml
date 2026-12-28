@@ -222,3 +222,87 @@ module Guards = struct
 
   let[@tla.invariant] low s = match s.level with High n when n > 1 -> false | _ -> true
 end
+
+module Library = struct
+  type item = Book of string | Film of string | Nothing
+  type 'a loan = Out | Back of 'a
+  type 'a shelf = Open of { visits : int; warned : bool; loans : (item * 'a loan) list } | Closed
+
+  let opened = Open { visits = 0; warned = false; loans = [] }
+
+  let borrow shelf item =
+    match shelf with
+    | Closed | Open { visits = 4; _ } -> Closed
+    | Open shelf -> (
+        let visits = shelf.visits + 1 in
+        let warn loans = if shelf.warned then Closed else Open { visits; warned = true; loans } in
+        match (item, List.assoc_opt item shelf.loans) with
+        | Nothing, _ -> Open { shelf with visits }
+        | Film "\"b\\%\n\xc3\xa9", None -> warn []
+        | _, Some (Back _) -> warn (List.remove_assoc item shelf.loans)
+        | _, Some Out -> Open { shelf with visits; loans = [] }
+        | _, None -> Open { shelf with visits; loans = (item, Out) :: shelf.loans })
+
+  type t = { shelf : bool shelf; last : bool loan option }
+
+  let init = { shelf = opened; last = None }
+  let take s item = { shelf = borrow s.shelf item; last = None }
+  [@@tla.domain ("item", [ "a"; "\"b\\%\n\xc3\xa9" ])]
+
+  let return s (damaged : bool) =
+    match s.shelf with
+    | Closed -> s
+    | Open shelf ->
+        let loans = List.map (fun (item, _) -> (item, Back damaged)) shelf.loans in
+        { shelf = Open { shelf with loans }; last = Option.map snd (List.find_opt (fun (item, _) -> item <> Book "a") loans) }
+
+  let[@tla.invariant] intact s = s.last <> Some (Back true)
+end
+
+module Queue = struct
+  type t = { items : (int * string) list; note : string option; sum : int }
+
+  let init = { items = []; note = None; sum = 0 }
+  let push s name =
+    if List.length s.items >= 3 then s
+    else { s with items = s.items @ [ (1 + List.length s.items, name) ] }
+  [@@tla.domain ("name", [ "x"; "y" ])]
+
+  let drop s = match s.items with [] | [ _ ] -> { s with items = [] } | _ :: rest -> { s with items = rest }
+
+  let measure s =
+    let total ~from = List.fold_left (fun reached (n, _) -> reached + n) from in
+    let named name = List.filter (fun (_, other) -> String.equal name other) s.items in
+    let weight = total ~from:0 (named "x") - total ~from:0 (List.rev (named "y")) in
+    { s with
+      sum = max (-2) (min weight 3);
+      note = Option.map (fun (_, name) -> name) (List.find_opt (fun (n, _) -> n > 1) s.items) }
+
+  let shuffle s =
+    let has key = List.mem_assoc key s.items in
+    if has 1 && List.exists (fun (n, name) -> n = 2 && name = "y") s.items then
+      { s with items = List.remove_assoc 1 (List.rev s.items) }
+    else
+      { s with
+        items =
+          List.filter_map
+            (fun (n, name) -> if n < 3 then Some (n, name) else None)
+            (List.fold_right (fun item rest -> item :: rest) s.items []);
+        note = Some (Option.fold ~none:"none" ~some:(fun name -> name) s.note) }
+
+  let checked s =
+    let above limit (n, _) = assert (n < 4); n > limit in
+    if List.for_all (above 0) s.items && not (List.exists (above 2) s.items) then s
+    else { s with sum = Option.value (Option.bind s.note (fun name -> if name = "x" then Some 1 else None)) ~default:0;
+           items = List.concat_map (fun (n, name) -> if n = 2 then [] else [ (n, name) ]) s.items }
+
+  let[@tla.invariant] small s = s.sum < 3 || List.mem (2, "y") s.items || fst (s.sum, s.note) = 3
+end
+
+module Overflowing = struct
+  type t = { items : int list }
+
+  let init = { items = [ 0; 1 ] }
+  let grow s = { items = List.map (fun n -> assert (n < 3); n + 1) s.items }
+  let none s = { items = List.map (fun n -> assert (n > 5); n) (List.filter (fun n -> n > 5) s.items) }
+end

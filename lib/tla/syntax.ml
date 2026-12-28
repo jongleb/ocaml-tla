@@ -13,6 +13,8 @@ type t =
   | Except of t * (string * t) list
   | Member of t * string
   | Item of t * int
+  | At of t * t
+  | Iterate of { name : string; index : string; last : t; body : t }
   | Set of t list
   | Exists of (string * t) list * t
 
@@ -52,6 +54,10 @@ let rec print ppf expression =
         updates
   | Member (record, name) -> fprintf ppf "%a.%s" print record name
   | Item (sequence, index) -> fprintf ppf "%a[%d]" print sequence index
+  | At (sequence, index) -> fprintf ppf "%a[%a]" print sequence print index
+  | Iterate { name; index; last; body } ->
+      fprintf ppf "@[<v>(LET @[<hov 2>%s[%s \\in 0..%a] ==@ %a@]@ IN  %s[%a])@]"
+        name index print last print body name print last
   | Set items -> fprintf ppf "@[<hov 1>{%a}@]" (commas print) items
   | Exists (bounds, body) ->
       let bound ppf (name, set) = fprintf ppf "%s \\in %a" name print set in

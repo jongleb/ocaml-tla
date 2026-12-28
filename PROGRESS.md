@@ -3,7 +3,7 @@
 - **Status**: M0 to M5 implemented. All gates pass locally on macOS arm64 and in CI (Linux on 5.3, 5.4 and 5.5; macOS on 5.5).
 - **Versions**: OCaml 5.3.0 (Dune 3.21.1), 5.4.0 (Dune 3.24.1) and 5.5.1 (Dune 3.24.2), OpenJDK 26.0.1, macOS arm64.
 - **TLC**: v1.8.0 from GitHub, `2026.12.27.014309 (rev: 52a6ba2)`, SHA-256 `660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8`. Upstream rebuilds these assets in place.
-- **Commands**: `dune runtest` (172 offline tests on 5.3, 175 on 5.4 and 5.5), `dune build @runtest-tlc` (79 live tests), `scripts/check-examples.sh` (7 exact exit codes).
+- **Commands**: `dune runtest` (186 offline tests on 5.3, 189 on 5.4 and 5.5), `dune build @runtest-tlc` (82 live tests), `scripts/check-examples.sh` (7 exact exit codes).
 - **Counts**: counter fails at depth 3, fixed counter has 4 states, buggy bank fails at depth 3 both ways, fixed bank has 22 states both ways, wallet has 11.
 - **T-IDs**: T01 to T14 covered. Offline: T03, T05, T06, T08, T10, T12, T13. Live: T01, T02, T04, T07, T09, T11, T14 (T14 also offline).
 
@@ -16,9 +16,12 @@
 - `child.ml` kills the direct child only; TLC starts no processes of its own.
 - OCaml 5.3 to 5.5 are supported, not 5.3 alone; `lib/frontend/compat.mli` hides the differences.
 - `option` and variants with data were deferred by the plan and are now supported. A type with only constant constructors is still encoded as strings; the others as `<<tag, data...>>`, so TLC can compare any two values of a type.
+- List functions become one fold in the model; local functions and callbacks are expanded where they are called.
+- Strings are encoded with `%xx` escapes, so any bytes survive the trip through TLC.
 
 ## Next
 
-- Try a real module and see what is missing.
+- Floats: replace a comparison by a free choice, so timers and rates can be modeled.
+- Functions returning the state with something else, `t * verdict`, as actions.
 - Choose a license (left to the owner).
 - Deferred scope is in PLAN.md section 9.

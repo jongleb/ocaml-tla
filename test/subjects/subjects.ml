@@ -167,6 +167,73 @@ let guards =
             (fst s.steps) (snd s.steps));
     }
 
+let list show values = "[" ^ String.concat "; " (List.map show values) ^ "]"
+
+let library =
+  let open Semantics.Library in
+  let escaped = "\"b\\%\n\xc3\xa9" in
+  let item = function
+    | Book text -> Printf.sprintf "Book %S" text
+    | Film text -> Printf.sprintf "Film %S" text
+    | Nothing -> "Nothing"
+  in
+  let nested text =
+    if String.contains text ' ' then "(" ^ text ^ ")" else text
+  in
+  let loan = function
+    | Out -> "Out"
+    | Back damaged -> Printf.sprintf "Back %b" damaged
+  in
+  semantics "Library"
+    {
+      Native.init;
+      actions =
+        List.map
+          (fun i -> ("take " ^ nested (item i), fun s -> take s i))
+          [ Book "a"; Book escaped; Film "a"; Film escaped; Nothing ]
+        @ List.map
+            (fun damaged ->
+              (Printf.sprintf "return %b" damaged, fun s -> return s damaged))
+            [ false; true ];
+      properties = [ (property "Library.intact", intact) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ shelf = %s; last = %s }"
+            (match s.shelf with
+            | Closed -> "Closed"
+            | Open { visits; warned; loans } ->
+                Printf.sprintf "Open { visits = %d; warned = %b; loans = %s }"
+                  visits warned
+                  (list
+                     (fun (i, l) -> Printf.sprintf "(%s, %s)" (item i) (loan l))
+                     loans))
+            (option (fun l -> nested (loan l)) s.last));
+    }
+
+let queue =
+  let open Semantics.Queue in
+  semantics "Queue"
+    {
+      Native.init;
+      actions =
+        List.map
+          (fun name -> (Printf.sprintf "push %S" name, fun s -> push s name))
+          [ "x"; "y" ]
+        @ [
+            ("drop", drop);
+            ("measure", measure);
+            ("shuffle", shuffle);
+            ("checked", checked);
+          ];
+      properties = [ (property "Queue.small", small) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ items = %s; note = %s; sum = %d }"
+            (list (fun (n, name) -> Printf.sprintf "(%d, %S)" n name) s.items)
+            (option (Printf.sprintf "%S") s.note)
+            s.sum);
+    }
+
 let products =
   let open Semantics.Products in
   let color = function Red -> "Red" | Green -> "Green" in
@@ -370,6 +437,18 @@ let all =
     mixed_payloads;
     alternatives;
     guards;
+    library;
+    queue;
+    semantics "Overflowing"
+      Semantics.Overflowing.
+        {
+          init;
+          actions = [ ("grow", grow); ("none", none) ];
+          properties = [];
+          show =
+            (fun s ->
+              Printf.sprintf "{ items = %s }" (list string_of_int s.items));
+        };
     semantics "Options"
       Semantics.Options.
         {

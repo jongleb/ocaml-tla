@@ -13,15 +13,7 @@ let of_binding (binding : Program.binding) =
     expression = binding.definition.vb_pat.pat_type;
   }
 
-let option_argument t =
-  match Types.get_desc t.expression with
-  | Tconstr (path, [ argument ], _) -> (
-      match Program.type_ t.scope path with
-      | Predefined "option" -> Some { t with expression = argument }
-      | Predefined _ | Declared _ | Unknown_type _ -> None)
-  | _ -> None
-
-let lowering instance =
+let lowering =
   let ( let* ) = Result.bind in
   let rec all lowered = function
     | [] -> Ok (List.rev lowered)
@@ -29,86 +21,168 @@ let lowering instance =
         let* ty = item () in
         all (ty :: lowered) rest
   in
-  let rec visit visiting t =
-    let within expression = { t with expression } in
+  let applied key = function
+    | [] -> key
+    | arguments ->
+        Printf.sprintf "%s(%s)" key
+          (String.concat "," (List.map Ty.key arguments))
+  in
+  let variables labels =
+    let rec visit seen expression =
+      match Types.get_desc expression with
+      | Tvar _ ->
+          let id = Types.get_id expression in
+          if List.mem id seen then seen else id :: seen
+      | _ ->
+          let found = ref seen in
+          Btype.iter_type_expr
+            (fun inner -> found := visit !found inner)
+            expression;
+          !found
+    in
+    List.fold_left
+      (fun seen (label : Types.label_declaration) -> visit seen label.ld_type)
+      [] labels
+  in
+  let rec visit ~instance visiting t =
+    let within expression = visit ~instance visiting { t with expression } in
+    let several types =
+      all [] (List.map (fun expression () -> within expression) types)
+    in
     match Types.get_desc t.expression with
     | Tvar _ | Tunivar _ ->
         Option.to_result ~none:"a type variable; add a type annotation"
           (List.assoc_opt (Types.get_id t.expression) instance)
-    | Tpoly (body, []) -> visit visiting (within body)
+    | Tpoly (body, []) -> within body
     | Ttuple _ -> (
         match Compat.tuple_type t.expression with
         | Some (Labeled _) | None -> Error (print t ^ " is a labeled tuple")
         | Some (Unlabeled components) ->
-            let* types =
-              all []
-                (List.map
-                   (fun component () -> visit visiting (within component))
-                   components)
-            in
+            let* types = several components in
             Ok (Ty.Tuple types))
-    | Tconstr (path, _ :: _, _) ->
-        Option.fold
-          ~none:(Error (Path.name path ^ " is a parameterized type"))
-          ~some:(fun argument ->
-            Result.map (fun ty -> Ty.Option ty) (visit visiting argument))
-          (option_argument t)
-    | Tconstr (path, [], _) -> resolved visiting (Program.type_ t.scope path)
+    | Tconstr (Pextra_ty (parent, Pcstr_ty name), arguments, _) -> (
+        let* arguments = several arguments in
+        match Program.type_ t.scope parent with
+        | Declared declared ->
+            let constructors =
+              match declared.declaration.type_kind with
+              | Type_variant (constructors, _) -> constructors
+              | _ -> []
+            in
+            Option.fold
+              ~none:(Error ("no constructor named " ^ name))
+              ~some:(fun (constructor : Types.constructor_declaration) ->
+                match constructor.cd_args with
+                | Cstr_record labels ->
+                    inline_record visiting declared name labels arguments
+                | Cstr_tuple _ -> Error (name ^ " has no inline record"))
+              (List.find_opt
+                 (fun (constructor : Types.constructor_declaration) ->
+                   String.equal (Ident.name constructor.cd_id) name)
+                 constructors)
+        | Predefined name -> Error (name ^ " has no inline record")
+        | Unknown_type reason -> Error reason)
+    | Tconstr (path, arguments, _) ->
+        let* arguments = several arguments in
+        resolved visiting arguments (Program.type_ t.scope path)
     | Tarrow _ -> Error "a function used as data"
     | _ -> Error (print t ^ " is outside the supported subset")
-  and resolved visiting = function
-    | Program.Predefined "unit" -> Ok Ty.Unit
-    | Predefined "bool" -> Ok Bool
-    | Predefined "int" -> Ok Int
-    | Predefined name -> Error (name ^ " is outside the supported subset")
-    | Unknown_type reason -> Error reason
-    | Declared declared -> declaration visiting declared
-  and declaration visiting (declared : Program.declared_type) =
-    let key = declared.type_key and name = declared.type_name in
-    let inner expression = { scope = declared.declared_in; expression } in
-    if List.mem key visiting then Error (name ^ " is recursive")
+  and resolved visiting arguments (target : Program.type_target) =
+    match (target, arguments) with
+    | Predefined "unit", [] -> Ok Ty.Unit
+    | Predefined "bool", [] -> Ok Bool
+    | Predefined "int", [] -> Ok Int
+    | Predefined "string", [] -> Ok String
+    | Predefined "option", [ ty ] -> Ok (Option ty)
+    | Predefined "list", [ ty ] -> Ok (List ty)
+    | Predefined name, _ -> Error (name ^ " is outside the supported subset")
+    | Unknown_type reason, _ -> Error reason
+    | Declared declared, _ -> declaration visiting declared arguments
+  and labels_of ~instance visiting (declared : Program.declared_type) owner
+      labels =
+    let field (label : Types.label_declaration) () =
+      let field_name = Ident.name label.ld_id in
+      match label.ld_mutable with
+      | Mutable -> Error (Printf.sprintf "%s.%s is mutable" owner field_name)
+      | Immutable ->
+          visit ~instance visiting
+            { scope = declared.declared_in; expression = label.ld_type }
+          |> Result.map (fun ty -> (field_name, ty))
+          |> Result.map_error (fun reason ->
+              Printf.sprintf "field %s.%s: %s" owner field_name reason)
+    in
+    all [] (List.map field labels)
+  and inline_record visiting (declared : Program.declared_type) constructor
+      labels arguments =
+    let used = variables labels in
+    let name = declared.type_name ^ "." ^ constructor in
+    match (used, arguments) with
+    | [], [] | [ _ ], [ _ ] ->
+        let* fields =
+          labels_of
+            ~instance:(List.combine used arguments)
+            (declared.type_key :: visiting)
+            declared name labels
+        in
+        Ok
+          (Ty.Record
+             {
+               record_key =
+                 applied (declared.type_key ^ "." ^ constructor) arguments;
+               record_name = name;
+               fields;
+             })
+    | _ -> Error (name ^ " is an inline record with several type parameters")
+  and declaration visiting (declared : Program.declared_type) arguments =
+    let name = declared.type_name in
+    let parameters = declared.declaration.type_params in
+    let visiting_this = declared.type_key :: visiting in
+    let instance () =
+      List.combine (List.map Types.get_id parameters) arguments
+    in
+    let inner expression =
+      visit ~instance:(instance ()) visiting_this
+        { scope = declared.declared_in; expression }
+    in
+    let key = applied declared.type_key arguments in
+    if List.mem declared.type_key visiting then Error (name ^ " is recursive")
+    else if List.compare_lengths parameters arguments <> 0 then
+      Error (name ^ " needs type arguments; use an instance such as int " ^ name)
     else
       match (declared.declaration.type_kind, declared.declaration) with
       | Type_abstract _, { type_manifest = Some _; type_private = Private; _ }
         ->
           Error (name ^ " is a private abbreviation")
-      | Type_abstract _, { type_manifest = Some manifest; _ } ->
-          visit (key :: visiting) (inner manifest)
+      | Type_abstract _, { type_manifest = Some manifest; _ } -> inner manifest
       | Type_abstract _, { type_manifest = None; _ } ->
           Error (name ^ " is abstract and has no visible representation")
       | Type_record (labels, _), _ ->
-          let field (label : Types.label_declaration) () =
-            let field_name = Ident.name label.ld_id in
-            match label.ld_mutable with
-            | Mutable ->
-                Error (Printf.sprintf "%s.%s is mutable" name field_name)
-            | Immutable ->
-                visit (key :: visiting) (inner label.ld_type)
-                |> Result.map (fun ty -> (field_name, ty))
-                |> Result.map_error (fun reason ->
-                    Printf.sprintf "field %s.%s: %s" name field_name reason)
+          let* fields =
+            labels_of ~instance:(instance ()) visiting_this declared name labels
           in
-          let* fields = all [] (List.map field labels) in
           Ok (Ty.Record { record_key = key; record_name = name; fields })
       | Type_variant (constructors, _), _ -> (
           let case (constructor : Types.constructor_declaration) () =
             let case_name = Ident.name constructor.cd_id in
-            let refuse reason =
-              Error
-                (Printf.sprintf "constructor %s.%s %s" name case_name reason)
+            let payload =
+              match (constructor.cd_args, constructor.cd_res) with
+              | _, Some _ -> Error "it has its own result type"
+              | Cstr_tuple types, None ->
+                  all [] (List.map (fun ty () -> inner ty) types)
+              | Cstr_record labels, None ->
+                  let used =
+                    let ids = variables labels in
+                    List.filter (fun (id, _) -> List.mem id ids) (instance ())
+                  in
+                  Result.map
+                    (fun record -> [ record ])
+                    (inline_record visiting declared case_name labels
+                       (List.map snd used))
             in
-            match (constructor.cd_args, constructor.cd_res) with
-            | _, Some _ -> refuse "has its own result type"
-            | Cstr_record _, None -> refuse "carries an inline record"
-            | Cstr_tuple arguments, None ->
-                all []
-                  (List.map
-                     (fun argument () ->
-                       visit (key :: visiting) (inner argument))
-                     arguments)
-                |> Result.map (fun payload : Ty.case -> { case_name; payload })
-                |> Result.map_error (fun reason ->
-                    Printf.sprintf "constructor %s.%s: %s" name case_name reason)
+            payload
+            |> Result.map (fun payload : Ty.case -> { case_name; payload })
+            |> Result.map_error (fun reason ->
+                Printf.sprintf "constructor %s.%s: %s" name case_name reason)
           in
           let* cases = all [] (List.map case constructors) in
           let case_name (case : Ty.case) = case.case_name in
@@ -130,10 +204,10 @@ let lowering instance =
                    { sum_key = key; sum_name = name; cases = (first, rest) }))
       | _ -> Error (name ^ " is an extensible or external type")
   in
-  (visit [], resolved [])
+  (visit, resolved)
 
-let lower instance t = fst (lowering instance) t
-let target target = snd (lowering []) target
+let lower instance t = fst lowering ~instance [] t
+let target target = snd lowering [] [] target
 
 let rec arrows t =
   match Types.get_desc t.expression with
@@ -187,13 +261,17 @@ let instantiate ~scheme:schemes ~outer instance =
           when List.compare_lengths a b = 0 ->
             List.fold_left2 (fun bound a b -> visit bound a b from) bound a b
         | _ -> bound)
-    | Tconstr _, Tconstr _ -> (
-        match
-          ( option_argument { schemes with expression = scheme },
-            option_argument { from with expression = instance } )
-        with
-        | Some scheme, Some instance ->
-            visit bound scheme.expression instance.expression from
+    | Tconstr (a, scheme, _), Tconstr (b, instance, _)
+      when List.compare_lengths scheme instance = 0 -> (
+        let inside () =
+          List.fold_left2
+            (fun bound a b -> visit bound a b from)
+            bound scheme instance
+        in
+        match (Program.type_ schemes.scope a, Program.type_ from.scope b) with
+        | Predefined a, Predefined b when String.equal a b -> inside ()
+        | Declared a, Declared b when String.equal a.type_key b.type_key ->
+            inside ()
         | _ -> bound)
     | Tpoly (scheme, []), _ -> visit bound scheme instance from
     | _, Tpoly (instance, []) -> visit bound scheme instance from
@@ -205,7 +283,7 @@ let compare_state ~state ~identity t =
   let same_identity () =
     match (state : Ty.t) with
     | Variant _ | Sum _ | Record _ -> true
-    | Unit | Bool | Int | Option _ | Tuple _ -> (
+    | Unit | Bool | Int | String | List _ | Option _ | Tuple _ -> (
         match Types.get_desc t.expression with
         | Tconstr (path, _, _) ->
             Option.equal String.equal identity

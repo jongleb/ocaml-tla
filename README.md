@@ -96,16 +96,17 @@ dune exec ocaml-tla -- check examples/bank.ml --invariant Bank_policy.non_negati
 | Actions | every exported `t -> ... -> t`; `let[@tla.action]` insists on it, `let[@tla.ignore]` opts out |
 | Properties | `let[@tla.invariant]` predicates, `--invariant Unit.value`, and `assert` in reachable code |
 
-Parameters are tried with all their values. One that is or contains an `int`,
-such as `int option`, needs a list of integers to use:
+Parameters are tried with all their values. One that is or contains an `int` or a
+`string`, such as `int option`, needs a list of values to use:
 
 ```ocaml
 let withdraw s amount = ...
 [@@tla.domain ("amount", [10; 20; 50])]
 ```
 
-or `--domain withdraw.amount=10,20,50`. An action may have at most 10,000
-argument combinations.
+or `--domain withdraw.amount=10,20,50`. Strings are quoted in both, and one list may
+hold both kinds. A list cannot be a parameter of an action. An action may have at
+most 10,000 argument combinations.
 
 Run `inspect` to see what was picked and what was left out, and why.
 
@@ -156,17 +157,27 @@ With `(lang dune 3.21)`, this fails `dune runtest` when a property breaks:
 
 ## Supported OCaml
 
-Supported: `unit`, `bool`, `int`, `option`, variants with or without data, tuples,
-immutable records; `let`, `if`, exhaustive `match` with nested patterns, `|`, `as`
-and `when`, record updates, direct calls between modules; `+`, `-`, comparisons,
-`=`, `<>`, `not`, `&&`, `||`, `assert`.
+Supported: `unit`, `bool`, `int`, `string`, `option`, `list`, tuples, immutable
+records, variants with or without data, including inline records and instances of
+parameterized types; `let`, local functions, `if`, exhaustive `match` with nested
+patterns, `|`, `as` and `when`, record updates, direct calls between modules,
+labeled arguments; `+`, `-`, `min`, `max`, comparisons, `=`, `<>`, `not`, `&&`,
+`||`, `assert`; and these standard functions:
+
+- `List`: `append`, `assoc_opt`, `concat_map`, `cons`, `exists`, `filter`,
+  `filter_map`, `find_opt`, `fold_left`, `fold_right`, `for_all`, `is_empty`,
+  `length`, `map`, `mem`, `mem_assoc`, `remove_assoc`, `rev`
+- `Option`: `bind`, `fold`, `is_none`, `is_some`, `map`, `some`, `to_list`, `value`
+
+Strings are opaque: they can be written, matched and compared for equality, and
+nothing else. A list that grows without a limit gives endless states, so the check
+ends as inconclusive when the time runs out.
 
 Anything else that an action, `init` or a property reaches is refused, with its
-location and call chain. That includes mutation, recursion, exceptions, closures,
-labeled arguments, strings, floats, lists, recursive and parameterized types other
-than `option`, inline records, labeled tuples, functors and multiplication. Such
-code is fine where the model does not reach it, as long as loading the module does
-not run it.
+location and call chain. That includes mutation, recursion, exceptions, functions
+as data, optional arguments, floats, recursive types, labeled tuples, functors and
+multiplication. Such code is fine where the model does not reach it, as long as
+loading the module does not run it.
 
 Integers are checked against -1,000,000..1,000,000 at every step. Leaving that
 range ends the check as inconclusive. Deadlock is not reported.
@@ -175,7 +186,7 @@ range ends the check as inconclusive. Deadlock is not reported.
 
 | Code | What to do |
 | --- | --- |
-| `missing_domain` | list the integers with `[@@tla.domain]` or `--domain` |
+| `missing_domain` | list the integers or strings with `[@@tla.domain]` or `--domain` |
 | `no_properties` | mark a predicate or pass `--invariant` |
 | `ambiguous_action` | the function returns the state but does not take it first: add a wrapper, or mark it `[@tla.ignore]` |
 | `export_not_checked` | for example `t -> t option`: add a wrapper that returns just `t` |

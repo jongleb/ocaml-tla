@@ -268,6 +268,15 @@ let missing = function
   | Standard_library name -> name ^ " is outside the supported subset"
   | Unit _ | Structure _ | Constrained _ | Reference _ -> "unresolved module"
 
+let standard_module name =
+  let without prefix =
+    if String.starts_with ~prefix name then
+      let skipped = String.length prefix in
+      Some (String.sub name skipped (String.length name - skipped))
+    else None
+  in
+  Option.value ~default:name (List.find_map without [ "Stdlib__"; "Stdlib." ])
+
 let rec value_entry t id =
   match Hashtbl.find_opt t.values (Ident.unique_name id) with
   | Some (Defined binding) -> Binding binding
@@ -283,7 +292,7 @@ and member_value module_ name =
   match body module_ with
   | Error (Standard_library "Stdlib") -> Standard name
   | Error (Standard_library parent) ->
-      Unresolved (parent ^ "." ^ name ^ " is outside the supported subset")
+      Standard (standard_module parent ^ "." ^ name)
   | Error other -> Unresolved (missing other)
   | Ok (home, structure) ->
       Option.fold
@@ -315,8 +324,14 @@ and canonical declared =
 
 and member_type module_ name =
   match body module_ with
-  | Error (Standard_library parent) ->
-      Unknown_type (parent ^ "." ^ name ^ " is outside the supported subset")
+  | Error (Standard_library parent) -> (
+      match (standard_module parent, name) with
+      | (("Bool" | "Int" | "List" | "Option" | "String" | "Unit") as owner), "t"
+        ->
+          Predefined (String.lowercase_ascii owner)
+      | _ ->
+          Unknown_type (parent ^ "." ^ name ^ " is outside the supported subset")
+      )
   | Error other -> Unknown_type (missing other)
   | Ok (home, structure) ->
       Option.fold

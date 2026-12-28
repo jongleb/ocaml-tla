@@ -5,6 +5,9 @@ type pattern =
   | Bind of binder
   | Boolean of bool
   | Integer of Safe_int.t
+  | Text of string
+  | Empty_list
+  | Cons of pattern * pattern
   | Nullary of { type_name : string; name : string }
   | Tagged of { type_name : string; name : string; arguments : pattern list }
   | Components of pattern list
@@ -29,6 +32,16 @@ and desc =
   | If of t * t * t
   | Match of t * case list
   | Construct of { type_name : string; name : string; arguments : t list }
+  | List of t list
+  | Append of t * t
+  | Length of t
+  | Fold of {
+      list : t;
+      initial : t;
+      accumulator : binder;
+      item : binder;
+      step : t;
+    }
   | Tuple of t list
   | Record of (string * t) list
   | Update of t * (string * t) list

@@ -103,7 +103,8 @@ let of_model (model : Model.t) =
   let record_field (expr : Expr.t) name =
     match expr.ty with
     | Record record -> field_name record name
-    | Unit | Bool | Int | Variant _ | Sum _ | Option _ | Tuple _ ->
+    | Unit | Bool | Int | String | List _ | Variant _ | Sum _ | Option _
+    | Tuple _ ->
         Names.sanitize name
   in
   let conjunction a b = Infix ("/\\", a, b) in
@@ -117,6 +118,11 @@ let of_model (model : Model.t) =
     | Boolean true -> [ value ]
     | Boolean false -> [ Prefix ("~", value) ]
     | Integer n -> [ Infix ("=", value, Encoding.value (Int n)) ]
+    | Text text -> [ Infix ("=", value, Encoding.value (Value.String text)) ]
+    | Empty_list -> [ Infix ("=", value, Sequence []) ]
+    | Cons (head, tail) ->
+        (Infix ("#", value, Sequence []) :: tests head (Item (value, 1)))
+        @ tests tail (Apply ("Tail", [ value ]))
     | Named (inner, _) -> tests inner value
     | Either (first, second) -> (
         match (tests first value, tests second value) with
@@ -131,7 +137,9 @@ let of_model (model : Model.t) =
     | Fields (record, fields) -> members tests record fields value
   and bound (pattern : Expr.pattern) value =
     match pattern with
-    | Wildcard | Boolean _ | Integer _ | Nullary _ -> []
+    | Wildcard | Boolean _ | Integer _ | Text _ | Empty_list | Nullary _ -> []
+    | Cons (head, tail) ->
+        bound head (Item (value, 1)) @ bound tail (Apply ("Tail", [ value ]))
     | Named (inner, b) -> (binder b, value) :: bound inner value
     | Either (first, second) -> (
         match tests first value with
@@ -179,8 +187,11 @@ let of_model (model : Model.t) =
                   let rest () = destructure bindings values in
                   match (pattern : Expr.pattern) with
                   | Bind b -> binding [ (binder b, value) ] (rest ())
-                  | Wildcard | Boolean _ | Integer _ | Nullary _ -> rest ()
-                  | Named _ | Either _ | Tagged _ | Components _ | Fields _ ->
+                  | Wildcard | Boolean _ | Integer _ | Text _ | Empty_list
+                  | Nullary _ ->
+                      rest ()
+                  | Cons _ | Named _ | Either _ | Tagged _ | Components _
+                  | Fields _ ->
                       named "m" value (fun value ->
                           binding (bound pattern value) (rest ())))
               | _ -> translate body
@@ -238,6 +249,52 @@ let of_model (model : Model.t) =
     | Construct { type_name; name; arguments } ->
         siblings (List.map translate arguments) (fun values ->
             Pure (Sequence (Text (Encoding.tag ~type_name name) :: values)))
+    | List exprs ->
+        siblings (List.map translate exprs) (fun values ->
+            Pure (Sequence values))
+    | Append (a, b) -> infix "\\o" a b (fun result -> Pure result)
+    | Length list ->
+        siblings [ translate list ] (fun values -> Pure (Apply ("Len", values)))
+    | Fold { list; initial; accumulator; item; step } ->
+        siblings
+          [ translate list; translate initial ]
+          (fun values ->
+            let initial = List.nth values 1 in
+            named "l" (List.hd values) (fun list ->
+                let name = reserve "fold" and index = reserve "i" in
+                let earlier =
+                  At (Name name, Infix ("-", Name index, Integer 1))
+                in
+                let iterate start next =
+                  Iterate
+                    {
+                      name;
+                      index;
+                      last = Apply ("Len", [ list ]);
+                      body = If (Infix ("=", Name index, Integer 0), start, next);
+                    }
+                in
+                let inside reached code =
+                  Let
+                    ( [
+                        (binder accumulator, reached);
+                        (binder item, At (list, Name index));
+                      ],
+                      code )
+                in
+                match translate step with
+                | Pure code -> Pure (iterate initial (inside earlier code))
+                | Checked code ->
+                    let result = reserve "r" in
+                    Checked
+                      (iterate
+                         (Apply (ok, [ initial ]))
+                         (Let
+                            ( [ (result, earlier) ],
+                              If
+                                ( succeeded (Name result),
+                                  inside (Item (Name result, 2)) code,
+                                  Name result ) )))))
     | Tuple exprs ->
         siblings (List.map translate exprs) (fun values ->
             Pure (Sequence values))
@@ -458,7 +515,7 @@ let of_model (model : Model.t) =
   let header = Buffer.create 1024 in
   let ppf = Format.formatter_of_buffer header in
   Format.fprintf ppf
-    "---- MODULE Model ----@.EXTENDS Integers@.VARIABLES %s@.@."
+    "---- MODULE Model ----@.EXTENDS Integers, Sequences@.VARIABLES %s@.@."
     (match fault_variable with
     | Tracked -> state ^ ", " ^ fault
     | Absent -> state);
@@ -522,7 +579,9 @@ let of_model (model : Model.t) =
       | Sum { sum_name; cases = first, rest; _ } ->
           tagged sum_name (first :: rest)
       | Option ty -> tagged Ty.option_name (Ty.option_cases ty)
-      | Unit | Bool | Int -> `Assoc [ ("kind", text (Ty.to_string ty)) ]
+      | List ty -> `Assoc [ ("kind", text "list"); ("items", type_map ty) ]
+      | Unit | Bool | Int | String ->
+          `Assoc [ ("kind", text (Ty.to_string ty)) ]
       | Tuple types ->
           `Assoc
             [

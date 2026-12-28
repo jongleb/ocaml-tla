@@ -259,14 +259,26 @@ let unsupported =
       "let keep s = match s.n with n when n * 2 = 0 -> s | _ -> s";
     case "or patterns over exceptions" "[unsupported_pattern]"
       "let keep s = match s.n with 0 | exception Not_found -> s | _ -> s";
-    case "strings" "[unsupported_type]"
-      "let keep s = let _ = \"x\" in { n = s.n }";
+    case "floats" "[unsupported_type]" "let keep s = let _ = 1.5 in { n = s.n }";
+    case "string building" "Stdlib.(^)"
+      "let keep s = if \"a\" ^ \"b\" = \"ab\" then s else { n = s.n }";
+    case "ordering on strings" "ordering is supported on int only"
+      "let keep s = if \"a\" < \"b\" then s else { n = s.n }";
+    case "other list functions" "Stdlib.List.nth"
+      "let keep s = { n = List.nth [ s.n ] 0 }";
+    case "optional arguments" "optional"
+      "let f ?(by = 1) n = n + by\nlet keep s = { n = f s.n }";
+    case "functions given to functions" "[unsupported_"
+      "let twice f n = f (f n)\nlet keep s = { n = twice (fun n -> n) s.n }";
     case "ordering on variants" "ordering is supported on int only"
       "let keep s = if true < false then s else { n = s.n }";
     case "partial application" "[unsupported_"
       "let add a b = a + b\nlet keep s = let f = add 1 in { n = f s.n }";
-    case "local functions" "local functions"
-      "let keep s = let f x = x in { n = f s.n }";
+    case "recursive local functions" "local recursive"
+      "let keep s = let rec f x = if x = 0 then 0 else f (x - 1) in { n = f \
+       s.n }";
+    case "local functions as data" "[unsupported_"
+      "let keep s = let f x = x in let _ = (f, 1) in { n = f s.n }";
     case "exceptions" "[unsupported_call]"
       "let keep s = if s.n = 0 then raise Exit else { n = s.n }";
     case "handlers" "exception handlers"
@@ -278,21 +290,50 @@ let unsupported =
     rejects "T08 mutable state"
       "type t = { mutable n : int }\nlet init = { n = 0 }"
       [ "[unsupported_state]"; "M.t.n is mutable" ];
-    rejects "T08 inline records" "type t = A of { n : int } | B\nlet init = B"
-      [ "[unsupported_state]"; "M.t.A carries an inline record" ];
+    rejects "T08 mutable inline records"
+      "type t = A of { mutable n : int } | B\nlet init = B"
+      [ "[unsupported_state]"; "M.t.A.n is mutable" ];
     rejects "T08 generalized constructors"
       "type t = A : int -> t | B : t\nlet init = B"
-      [ "[unsupported_state]"; "M.t.A has its own result type" ];
-    rejects "T08 unsupported payloads" "type t = A of string | B\nlet init = B"
-      [ "constructor M.t.A: string is outside" ];
+      [ "[unsupported_state]"; "constructor M.t.A: it has its own result type" ];
+    rejects "T08 unsupported payloads" "type t = A of float | B\nlet init = B"
+      [ "constructor M.t.A: float is outside" ];
     rejects "T08 recursive payloads"
       "type t = Leaf | Node of t\nlet init = Leaf" [ "M.t is recursive" ];
-    rejects "T08 other parameterized types"
-      "type 'a box = Box of 'a\ntype t = int box\nlet init = Box 1"
-      [ "[unsupported_state]"; "parameterized" ];
-    rejects "T08 a user type named option"
-      "type 'a option = No | Yes of 'a\ntype t = int option\nlet init : t = No"
-      [ "[unsupported_state]"; "parameterized" ];
+    rejects "a state type with a parameter"
+      "type 'a t = Box of 'a\nlet init = Box 1"
+      [ "[unsupported_state]"; "needs type arguments" ];
+    rejects "T08 recursion through a parameter"
+      "type 'a box = Leaf | Box of 'a box\n\
+       type t = int box\n\
+       let init : t = Leaf"
+      [ "M.box is recursive" ];
+    rejects "inline records over several parameters"
+      "type ('a, 'b) two = Two of { a : 'a; b : 'b }\n\
+       type t = (int, bool) two\n\
+       let init : t = Two { a = 1; b = true }"
+      [ "several type parameters" ];
+    accepts "a user type named option"
+      "type 'a option = No | Yes of 'a\n\
+       type t = int option\n\
+       let init : t = No\n\
+       let set (s : t) : t = match s with No -> Yes 1 | Yes _ -> No\n\
+       let[@tla.invariant] small (s : t) = s <> Yes 2"
+      [ "action     set" ];
+    accepts "strings and integers in one domain"
+      (around
+         "type key = Name of string | Number of int\n\
+          let keep (s : t) (key : key) : t = if key = Name \"b\" then s else s\n\
+          [@@tla.domain (\"key\", [ \"b\"; 7 ])]")
+      [ "{Name \"b\", Number 7}" ];
+    rejects "a string without a domain"
+      (around
+         "let keep (s : t) (name : string) : t = if name = \"\" then s else s")
+      [ "[missing_domain]"; "name of M.keep is a string without a domain" ]
+      ~command:[ "emit"; "m.cmt" ];
+    rejects "lists as inputs"
+      (around "let keep (s : t) (l : bool list) : t = if l = [] then s else s")
+      [ "[unsupported_parameter]"; "contains a list" ];
     rejects "optional integers as inputs"
       (around
          "let keep (s : t) (n : int option) : t = if n = None then s else s")
@@ -302,7 +343,7 @@ let unsupported =
       (around
          "let keep (s : t) (n : bool option) : t = if n = None then s else s\n\
           [@@tla.domain (\"n\", [ 1 ])]")
-      [ "[invalid_domain]"; "contains no int" ];
+      [ "[invalid_domain]"; "does not contain all these values" ];
     rejects "too many nested integers"
       (around
          "let keep (s : t) (n : int * int * int * int * int) : t =\n\

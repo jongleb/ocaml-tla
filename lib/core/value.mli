@@ -2,6 +2,8 @@ type t =
   | Unit
   | Bool of bool
   | Int of Safe_int.t
+  | String of string
+  | List of t list
   | Constructor of { type_name : string; name : string }
       (** Of a type with only constant constructors. *)
   | Tagged of { type_name : string; name : string; arguments : t list }

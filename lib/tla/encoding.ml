@@ -13,10 +13,38 @@ let field_names fields =
 let tag ~type_name name = Names.sanitize type_name ^ "." ^ Names.sanitize name
 let unit_tag = "unit"
 
+let escape text =
+  let encode = function
+    | ('"' | '\\' | '%') as c -> Printf.sprintf "%%%02x" (Char.code c)
+    | ' ' .. '~' as c -> String.make 1 c
+    | c -> Printf.sprintf "%%%02x" (Char.code c)
+  in
+  String.concat "" (List.map encode (List.of_seq (String.to_seq text)))
+
+let unescape text =
+  match String.split_on_char '%' text with
+  | [] -> Some text
+  | plain :: escaped ->
+      let decode part =
+        if String.length part < 2 then None
+        else
+          Option.map
+            (fun code ->
+              String.make 1 (Char.chr code)
+              ^ String.sub part 2 (String.length part - 2))
+            (int_of_string_opt ("0x" ^ String.sub part 0 2))
+      in
+      let parts = List.filter_map decode escaped in
+      if List.compare_lengths parts escaped = 0 then
+        Some (String.concat "" (plain :: parts))
+      else None
+
 let rec value : Value.t -> Syntax.t = function
   | Unit -> Text unit_tag
   | Bool b -> Truth b
   | Int n -> Integer (n :> int)
+  | String text -> Text (escape text)
+  | List values -> Sequence (List.map value values)
   | Constructor { type_name; name } -> Text (tag ~type_name name)
   | Tagged { type_name; name; arguments } ->
       Sequence (Text (tag ~type_name name) :: List.map value arguments)
@@ -72,6 +100,13 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
       tagged sum_name (first :: rest) text items
   | Option ty, `List (`String text :: items) ->
       tagged Ty.option_name (Ty.option_cases ty) text items
+  | String, `String text ->
+      Option.fold ~none:(mismatch ())
+        ~some:(fun text -> Ok (Value.String text))
+        (unescape text)
+  | List ty, `List items ->
+      let* values = all (List.map (fun item -> (ty, item)) items) in
+      Ok (Value.List values)
   | Tuple types, `List items when List.compare_lengths types items = 0 ->
       let* values = all (List.combine types items) in
       Ok (Value.Tuple values)
@@ -90,6 +125,7 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
       else
         let* values = all found in
         Ok (Value.Record (List.combine (List.map fst fields) values))
-  | (Unit | Bool | Int | Variant _ | Sum _ | Option _ | Tuple _ | Record _), _
-    ->
+  | ( ( Unit | Bool | Int | String | List _ | Variant _ | Sum _ | Option _
+      | Tuple _ | Record _ ),
+      _ ) ->
       mismatch ()

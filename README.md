@@ -29,7 +29,7 @@ Compiled files can be read only by the compiler version that wrote them, so
 install the tool into the switch of the project you check, as you would merlin:
 
 ```sh
-opam pin add ocaml-tla /path/to/ocaml-tla
+opam pin add ocaml-tla git+https://github.com/jongleb/ocaml-tla.git#master
 ```
 
 ## A small example

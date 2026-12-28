@@ -1,6 +1,6 @@
 # ocaml-tla progress
 
-- **Status**: M0 to M5 implemented. All gates pass locally on macOS arm64 and in CI (Linux on 5.3, 5.4 and 5.5; macOS on 5.5).
+- **Status**: M0 to M5 implemented. All gates pass locally on macOS arm64 and in CI (Linux on 5.3, 5.4 and 5.5; macOS on 5.5 in manual runs: `gh workflow run ci`).
 - **Versions**: OCaml 5.3.0 (Dune 3.21.1), 5.4.0 (Dune 3.24.1) and 5.5.1 (Dune 3.24.2), OpenJDK 26.0.1, macOS arm64.
 - **TLC**: v1.8.0 from GitHub, `2026.12.27.014309 (rev: 52a6ba2)`, SHA-256 `660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8`. Upstream rebuilds these assets in place.
 - **Commands**: `dune runtest` (200 offline tests on 5.3, 203 on 5.4 and 5.5), `dune build @runtest-tlc` (83 live tests), `scripts/check-examples.sh` (7 exact exit codes).

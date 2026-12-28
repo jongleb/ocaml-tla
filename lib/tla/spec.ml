@@ -103,7 +103,8 @@ let of_model (model : Model.t) =
   let record_field (expr : Expr.t) name =
     match expr.ty with
     | Record record -> field_name record name
-    | Unit | Bool | Int | Variant _ | Tuple _ -> Names.sanitize name
+    | Unit | Bool | Int | Variant _ | Sum _ | Option _ | Tuple _ ->
+        Names.sanitize name
   in
   let rec tests (pattern : Expr.pattern) value =
     match pattern with
@@ -112,18 +113,24 @@ let of_model (model : Model.t) =
     | Boolean false -> [ Prefix ("~", value) ]
     | Nullary { type_name; name } ->
         [ Infix ("=", value, Text (Encoding.tag ~type_name name)) ]
-    | Components patterns -> components tests patterns value
+    | Tagged { type_name; name; arguments } ->
+        Infix ("=", Item (value, 1), Text (Encoding.tag ~type_name name))
+        :: components ~from:2 tests arguments value
+    | Components patterns -> components ~from:1 tests patterns value
     | Fields (record, fields) -> members tests record fields value
   and bound (pattern : Expr.pattern) value =
     match pattern with
     | Wildcard | Boolean _ | Nullary _ -> []
     | Bind b -> [ (binder b, value) ]
-    | Components patterns -> components bound patterns value
+    | Tagged { arguments; _ } -> components ~from:2 bound arguments value
+    | Components patterns -> components ~from:1 bound patterns value
     | Fields (record, fields) -> members bound record fields value
   and components :
-      'a. (Expr.pattern -> Syntax.t -> 'a list) -> _ -> _ -> 'a list =
-   fun visit patterns value ->
-    List.concat (List.mapi (fun i p -> visit p (Item (value, i + 1))) patterns)
+      'a. from:int -> (Expr.pattern -> Syntax.t -> 'a list) -> _ -> _ -> 'a list
+      =
+   fun ~from visit patterns value ->
+    List.concat
+      (List.mapi (fun i p -> visit p (Item (value, i + from))) patterns)
   and members :
       'a. (Expr.pattern -> Syntax.t -> 'a list) -> _ -> _ -> _ -> 'a list =
    fun visit record fields value ->
@@ -152,7 +159,7 @@ let of_model (model : Model.t) =
                   match (pattern : Expr.pattern) with
                   | Bind b -> binding [ (binder b, value) ] (rest ())
                   | Wildcard | Boolean _ | Nullary _ -> rest ()
-                  | Components _ | Fields _ ->
+                  | Tagged _ | Components _ | Fields _ ->
                       named "m" value (fun value ->
                           binding (bound pattern value) (rest ())))
               | _ -> translate body
@@ -187,6 +194,9 @@ let of_model (model : Model.t) =
                               If (condition, yes, no)))
                 in
                 choose cases))
+    | Construct { type_name; name; arguments } ->
+        siblings (List.map translate arguments) (fun values ->
+            Pure (Sequence (Text (Encoding.tag ~type_name name) :: values)))
     | Tuple exprs ->
         siblings (List.map translate exprs) (fun values ->
             Pure (Sequence values))
@@ -452,7 +462,26 @@ let of_model (model : Model.t) =
       let named kind name details =
         `Assoc ([ ("kind", text kind); ("name", text name) ] @ details)
       in
+      let tagged type_name cases =
+        named "variant" type_name
+          [
+            ( "constructors",
+              `Assoc
+                (List.map
+                   (fun ({ case_name = name; payload } : Ty.case) ->
+                     ( Encoding.tag ~type_name name,
+                       `Assoc
+                         [
+                           ("name", text name);
+                           ("payload", `List (List.map type_map payload));
+                         ] ))
+                   cases) );
+          ]
+      in
       match ty with
+      | Sum { sum_name; cases = first, rest; _ } ->
+          tagged sum_name (first :: rest)
+      | Option ty -> tagged Ty.option_name (Ty.option_cases ty)
       | Unit | Bool | Int -> `Assoc [ ("kind", text (Ty.to_string ty)) ]
       | Tuple types ->
           `Assoc

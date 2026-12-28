@@ -156,16 +156,16 @@ With `(lang dune 3.21)`, this fails `dune runtest` when a property breaks:
 
 ## Supported OCaml
 
-Supported: `unit`, `bool`, `int`, constant variants, tuples, immutable records;
+Supported: `unit`, `bool`, `int`, `option`, variants with or without data, tuples,
+immutable records;
 `let`, `if`, exhaustive `match`, record updates, direct calls between modules;
 `+`, `-`, comparisons, `=`, `<>`, `not`, `&&`, `||`, `assert`.
 
 Anything else that an action, `init` or a property reaches is refused, with its
 location and call chain. That includes mutation, recursion, exceptions, closures,
-labeled arguments, strings, floats, lists, options and other constructors with a
-payload, labeled tuples, or-patterns, constant patterns, guards, functors and
-multiplication.
-Such code is fine where the model does not reach it, as long as loading the
+labeled arguments, strings, floats, lists, recursive and parameterized types other
+than `option`, inline records, labeled tuples, or-patterns, constant patterns,
+guards, functors and multiplication. Such code is fine where the model does not reach it, as long as loading the
 module does not run it.
 
 Integers are checked against -1,000,000..1,000,000 at every step. Leaving that
@@ -192,7 +192,8 @@ dune build @runtest-tlc   # live: needs TLC, fails without it
 ```
 
 Both suites compare the translation with the real compiled functions, explored by
-a separate enumerator in `test/support/native.ml`. The 24 models in
-`test/generated` come from fixed seeds. Only `lib/frontend` uses the compiler's libraries. What differs between versions is behind
-`compat.mli`; to support another one, add its implementation to
-`lib/frontend/compat` and a rule to `lib/frontend/dune`.
+a separate enumerator in `test/support/native.ml`. The 32 models in
+`test/generated` come from fixed seeds. Only `lib/frontend` uses the compiler's
+libraries. What differs between versions is behind `compat.mli`; to support
+another one, add its implementation to `lib/frontend/compat` and a rule to
+`lib/frontend/dune`.

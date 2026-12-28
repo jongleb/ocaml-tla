@@ -110,3 +110,59 @@ module Polymorphic_helper = struct
   let next s = { a = first ((if s.b then 1 else 0), s); b = first (not s.b, 1) }
   let[@tla.invariant] small s = s.a < 2
 end
+
+module Orders = struct
+  type payment = Cash | Card of bool
+  type status = Draft | Paid of payment * int | Refunded of int option
+  type t = { status : status; previous : status option }
+
+  let init = { status = Draft; previous = None }
+  let[@tla.ignore] move s status = { status; previous = Some s.status }
+
+  let pay s payment =
+    match s with
+    | { status = Draft; _ } -> move s (Paid (payment, 2))
+    | { status = Paid (Card true, n); previous = Some Draft } ->
+        move s (Paid (payment, n - 3))
+    | _ -> s
+
+  let refund s how =
+    match (s.status, how) with
+    | Paid (Cash, n), Some (Card _) -> move s (Refunded (Some n))
+    | Paid (_, _), None -> move s (Refunded None)
+    | _, _ -> s
+
+  let[@tla.invariant] positive s =
+    match s.status with Paid (_, n) -> n > 0 | _ -> true
+end
+
+module Mixed_payloads = struct
+  type event = Number of int | Flag of bool | Pair of (int * bool) | Two of int * bool
+  type t = { event : event; nested : bool option option }
+
+  let init = { event = Number 1; nested = None }
+
+  let step s =
+    match s.event with
+    | Number n -> { event = Flag (n = 1); nested = Some None }
+    | Flag on -> { event = Pair (-1, on); nested = Some (Some on) }
+    | Pair pair -> let n, on = pair in { s with event = Two (n, on) }
+    | Two (n, on) -> if on then { s with event = Number (n + 1) } else init
+
+  let[@tla.invariant] distinct s =
+    s.event <> Flag false || s.event = Number 0 || s.nested = Some None
+end
+
+module Options = struct
+  type box = Box of int
+  type t = int option
+
+  let get default = function Some x -> x | None -> default
+  let init : t = None
+
+  let next (s : t) : t =
+    let (Box n) = Box (get 0 s) in
+    if get false (Some (n < 3)) then Some (n + 1) else None
+
+  let[@tla.invariant] small (s : t) = get 0 s < 3
+end

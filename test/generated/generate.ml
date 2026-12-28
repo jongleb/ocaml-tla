@@ -181,9 +181,119 @@ let model seed =
   in
   (definition, harness)
 
+let payload_count = 8
+
+let payload_model seed =
+  let random = Random.State.make [| 104729; seed |] in
+  let below n = Random.State.int random n in
+  let pick items = List.nth items (below (List.length items)) in
+  let cap = 1 + below 2 in
+  let rec integer depth names =
+    if depth = 0 then pick (string_of_int (below (cap + 1)) :: "s.a" :: names)
+    else
+      let part names = integer (depth - 1) names in
+      match below 4 with
+      | 0 -> Printf.sprintf "(%s + %s)" (part names) (part names)
+      | 1 -> Printf.sprintf "(%s - %s)" (part names) (part names)
+      | 2 ->
+          Printf.sprintf "(match s.last with Some x -> %s | None -> %s)"
+            (part ("x" :: names))
+            (part names)
+      | _ ->
+          Printf.sprintf
+            "(match s.event with Quiet -> %s | Count n -> %s | Both (b, n) -> \
+             if b then %s else %s)"
+            (part names)
+            (part ("n" :: names))
+            (part ("n" :: names))
+            (part names)
+  in
+  let last () =
+    pick
+      [
+        "None";
+        "s.last";
+        Printf.sprintf "Some (clamp %s)" (integer 1 []);
+        Printf.sprintf "(if s.event = Quiet then None else Some (clamp %s))"
+          (integer 1 []);
+      ]
+  in
+  let event () =
+    pick
+      [
+        "Quiet";
+        Printf.sprintf "Count (clamp %s)" (integer 2 []);
+        Printf.sprintf "Both (s.last = Some %d, clamp %s)" (below 3)
+          (integer 1 []);
+      ]
+  in
+  let state () =
+    Printf.sprintf "{ a = clamp %s; last = %s; event = %s }" (integer 2 [])
+      (last ()) (event ())
+  in
+  let name = Printf.sprintf "P%02d" seed in
+  let choices = [ "None"; "Some false"; "Some true" ] in
+  let definition =
+    String.concat "\n"
+      [
+        Printf.sprintf "module %s = struct" name;
+        "  type event = Quiet | Count of int | Both of bool * int";
+        "  type t = { a : int; last : int option; event : event }";
+        Printf.sprintf
+          "  let clamp n = if n < 0 then 0 else if n > %d then %d else n" cap
+          cap;
+        "  let init = { a = 0; last = None; event = Quiet }";
+        "  let step (s : t) : t = " ^ state ();
+        Printf.sprintf
+          "  let choose (s : t) (choice : bool option) : t =\n\
+          \    match (choice, s.event) with\n\
+          \    | Some true, Both (true, n) -> { s with a = n }\n\
+          \    | Some _, Count _ -> %s\n\
+          \    | None, _ -> { s with last = %s }\n\
+          \    | _, _ -> { s with event = %s }"
+          (state ()) (last ()) (event ());
+        Printf.sprintf
+          "  let[@tla.invariant] limited (s : t) = %s <= %d || s.event <> \
+           Count %d"
+          (integer 2 []) (below 3) (below 2);
+        "end\n";
+      ]
+  in
+  let harness =
+    String.concat "\n"
+      ([
+         Printf.sprintf
+           "  Test_support.Native.Subject (%S, Generated_models.%s.{" name name;
+         "    init;";
+         "    actions = [ (\"step\", step);";
+       ]
+      @ List.map
+          (fun choice ->
+            Printf.sprintf "      (\"choose %s\", fun s -> choose s (%s));"
+              (if String.contains choice ' ' then "(" ^ choice ^ ")" else choice)
+              choice)
+          choices
+      @ [
+          "    ];";
+          Printf.sprintf
+            "    properties = [ (\"Generated_models.%s.limited\", limited) ];"
+            name;
+          "    show = (fun s -> Printf.sprintf \"{ a = %d; last = %s; event = \
+           %s }\" s.a (match s.last with None -> \"None\" | Some n -> \
+           Printf.sprintf \"Some %d\" n) (match s.event with Quiet -> \
+           \"Quiet\" | Count n -> Printf.sprintf \"Count %d\" n | Both (b, n) \
+           -> Printf.sprintf \"Both (%b, %d)\" b n));";
+          "  });";
+        ])
+  in
+  (definition, harness)
+
 let () =
   let output = if Sys.argv.(1) = "models" then Models else Harness in
-  let models = List.init count (fun index -> model (index + 1)) in
+  let models =
+    List.init count (fun index -> model (index + 1))
+    @ List.init payload_count (fun index -> payload_model (index + 1))
+  in
   match output with
   | Models -> List.iter (fun (definition, _) -> print_endline definition) models
   | Harness ->

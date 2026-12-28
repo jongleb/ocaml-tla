@@ -18,6 +18,8 @@ let rec value : Value.t -> Syntax.t = function
   | Bool b -> Truth b
   | Int n -> Integer (n :> int)
   | Constructor { type_name; name } -> Text (tag ~type_name name)
+  | Tagged { type_name; name; arguments } ->
+      Sequence (Text (tag ~type_name name) :: List.map value arguments)
   | Tuple values -> Sequence (List.map value values)
   | Record fields ->
       let names = field_names (List.map fst fields) in
@@ -41,6 +43,17 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
         let* values = all rest in
         Ok (value :: values)
   in
+  let tagged type_name cases text items =
+    let named (case : Ty.case) =
+      String.equal text (tag ~type_name case.case_name)
+      && List.compare_lengths case.payload items = 0
+    in
+    Option.fold ~none:(mismatch ())
+      ~some:(fun ({ case_name = name; payload } : Ty.case) ->
+        let* arguments = all (List.combine payload items) in
+        Ok (Value.Tagged { type_name; name; arguments }))
+      (List.find_opt named cases)
+  in
   match (ty, json) with
   | Unit, `String text when String.equal text unit_tag -> Ok Value.Unit
   | Bool, `Bool b -> Ok (Bool b)
@@ -55,6 +68,10 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
         (List.find_opt
            (fun name -> String.equal text (tag ~type_name name))
            (first :: rest))
+  | Sum { sum_name; cases = first, rest; _ }, `List (`String text :: items) ->
+      tagged sum_name (first :: rest) text items
+  | Option ty, `List (`String text :: items) ->
+      tagged Ty.option_name (Ty.option_cases ty) text items
   | Tuple types, `List items when List.compare_lengths types items = 0 ->
       let* values = all (List.combine types items) in
       Ok (Value.Tuple values)
@@ -73,4 +90,6 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
       else
         let* values = all found in
         Ok (Value.Record (List.combine (List.map fst fields) values))
-  | (Unit | Bool | Int | Variant _ | Tuple _ | Record _), _ -> mismatch ()
+  | (Unit | Bool | Int | Variant _ | Sum _ | Option _ | Tuple _ | Record _), _
+    ->
+      mismatch ()

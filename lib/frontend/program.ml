@@ -307,7 +307,7 @@ let rec type_entry t id =
 
 and canonical declared =
   match Option.map Types.get_desc declared.declaration.type_manifest with
-  | Some (Tconstr (path, _, _))
+  | Some (Tconstr (path, [], _))
     when declared.declaration.type_arity = 0
          && declared.declaration.type_private = Public ->
       type_ declared.declared_in path

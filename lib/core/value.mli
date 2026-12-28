@@ -3,6 +3,9 @@ type t =
   | Bool of bool
   | Int of Safe_int.t
   | Constructor of { type_name : string; name : string }
+      (** Of a type with only constant constructors. *)
+  | Tagged of { type_name : string; name : string; arguments : t list }
+      (** Of a type in which some constructor carries data. *)
   | Tuple of t list
   | Record of (string * t) list  (** Fields in declaration order. *)
 

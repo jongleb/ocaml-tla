@@ -50,6 +50,70 @@ let semantics name native =
 
 let property name = "Semantics." ^ name
 
+let option show =
+  Option.fold ~none:"None" ~some:(fun value -> "Some " ^ show value)
+
+let orders =
+  let open Semantics.Orders in
+  let payment = function
+    | Cash -> "Cash"
+    | Card on -> Printf.sprintf "Card %b" on
+  in
+  let nested show value =
+    let text = show value in
+    if String.contains text ' ' then "(" ^ text ^ ")" else text
+  in
+  let integer n = if n < 0 then Printf.sprintf "(%d)" n else string_of_int n in
+  let status = function
+    | Draft -> "Draft"
+    | Paid (p, n) -> Printf.sprintf "Paid (%s, %d)" (payment p) n
+    | Refunded n -> "Refunded " ^ nested (option integer) n
+  in
+  let payments = [ Cash; Card false; Card true ] in
+  semantics "Orders"
+    {
+      Native.init;
+      actions =
+        List.map
+          (fun p -> ("pay " ^ nested payment p, fun s -> pay s p))
+          payments
+        @ List.map
+            (fun how ->
+              ( "refund " ^ nested (option (nested payment)) how,
+                fun s -> refund s how ))
+            (None :: List.map Option.some payments);
+      properties = [ (property "Orders.positive", positive) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ status = %s; previous = %s }" (status s.status)
+            (option (nested status) s.previous));
+    }
+
+let mixed_payloads =
+  let open Semantics.Mixed_payloads in
+  let event = function
+    | Number n when n < 0 -> Printf.sprintf "Number (%d)" n
+    | Number n -> Printf.sprintf "Number %d" n
+    | Flag on -> Printf.sprintf "Flag %b" on
+    | Pair (n, on) -> Printf.sprintf "Pair (%d, %b)" n on
+    | Two (n, on) -> Printf.sprintf "Two (%d, %b)" n on
+  in
+  let nested = function
+    | None -> "None"
+    | Some None -> "Some None"
+    | Some (Some on) -> Printf.sprintf "Some (Some %b)" on
+  in
+  semantics "Mixed_payloads"
+    {
+      Native.init;
+      actions = [ ("step", step) ];
+      properties = [ (property "Mixed_payloads.distinct", distinct) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ event = %s; nested = %s }" (event s.event)
+            (nested s.nested));
+    }
+
 let products =
   let open Semantics.Products in
   let color = function Red -> "Red" | Green -> "Green" in
@@ -248,6 +312,16 @@ let all =
           actions = [ ("next", next) ];
           properties = [ (property "Polymorphic_helper.small", small) ];
           show = (fun s -> Printf.sprintf "{ a = %d; b = %b }" s.a s.b);
+        };
+    orders;
+    mixed_payloads;
+    semantics "Options"
+      Semantics.Options.
+        {
+          init;
+          actions = [ ("next", next) ];
+          properties = [ (property "Options.small", small) ];
+          show = option string_of_int;
         };
   ]
   @ List.map

@@ -13,6 +13,14 @@ let of_binding (binding : Program.binding) =
     expression = binding.definition.vb_pat.pat_type;
   }
 
+let option_argument t =
+  match Types.get_desc t.expression with
+  | Tconstr (path, [ argument ], _) -> (
+      match Program.type_ t.scope path with
+      | Predefined "option" -> Some { t with expression = argument }
+      | Predefined _ | Declared _ | Unknown_type _ -> None)
+  | _ -> None
+
 let lowering instance =
   let ( let* ) = Result.bind in
   let rec all lowered = function
@@ -40,7 +48,11 @@ let lowering instance =
             in
             Ok (Ty.Tuple types))
     | Tconstr (path, _ :: _, _) ->
-        Error (Path.name path ^ " is a parameterized type")
+        Option.fold
+          ~none:(Error (Path.name path ^ " is a parameterized type"))
+          ~some:(fun argument ->
+            Result.map (fun ty -> Ty.Option ty) (visit visiting argument))
+          (option_argument t)
     | Tconstr (path, [], _) -> resolved visiting (Program.type_ t.scope path)
     | Tarrow _ -> Error "a function used as data"
     | _ -> Error (print t ^ " is outside the supported subset")
@@ -79,26 +91,43 @@ let lowering instance =
           let* fields = all [] (List.map field labels) in
           Ok (Ty.Record { record_key = key; record_name = name; fields })
       | Type_variant (constructors, _), _ -> (
-          let constant (constructor : Types.constructor_declaration) () =
-            let constructor_name = Ident.name constructor.cd_id in
+          let case (constructor : Types.constructor_declaration) () =
+            let case_name = Ident.name constructor.cd_id in
+            let refuse reason =
+              Error
+                (Printf.sprintf "constructor %s.%s %s" name case_name reason)
+            in
             match (constructor.cd_args, constructor.cd_res) with
-            | Cstr_tuple [], None -> Ok constructor_name
-            | _ ->
-                Error
-                  (Printf.sprintf "constructor %s.%s carries a payload" name
-                     constructor_name)
+            | _, Some _ -> refuse "has its own result type"
+            | Cstr_record _, None -> refuse "carries an inline record"
+            | Cstr_tuple arguments, None ->
+                all []
+                  (List.map
+                     (fun argument () ->
+                       visit (key :: visiting) (inner argument))
+                     arguments)
+                |> Result.map (fun payload : Ty.case -> { case_name; payload })
+                |> Result.map_error (fun reason ->
+                    Printf.sprintf "constructor %s.%s: %s" name case_name reason)
           in
-          let* names = all [] (List.map constant constructors) in
-          match names with
+          let* cases = all [] (List.map case constructors) in
+          let case_name (case : Ty.case) = case.case_name in
+          match cases with
           | [] -> Error (name ^ " has no values")
-          | first :: rest ->
+          | first :: rest
+            when List.for_all (fun (case : Ty.case) -> case.payload = []) cases
+            ->
               Ok
                 (Ty.Variant
                    {
                      variant_key = key;
                      variant_name = name;
-                     constructors = (first, rest);
-                   }))
+                     constructors = (case_name first, List.map case_name rest);
+                   })
+          | first :: rest ->
+              Ok
+                (Ty.Sum
+                   { sum_key = key; sum_name = name; cases = (first, rest) }))
       | _ -> Error (name ^ " is an extensible or external type")
   in
   (visit [], resolved [])
@@ -141,7 +170,7 @@ let rec arrows t =
           { arguments = []; result = t })
   | _ -> { arguments = []; result = t }
 
-let instantiate ~scheme ~outer instance =
+let instantiate ~scheme:schemes ~outer instance =
   let rec visit bound (scheme : Types.type_expr) (instance : Types.type_expr)
       from =
     match (Types.get_desc scheme, Types.get_desc instance) with
@@ -158,17 +187,25 @@ let instantiate ~scheme ~outer instance =
           when List.compare_lengths a b = 0 ->
             List.fold_left2 (fun bound a b -> visit bound a b from) bound a b
         | _ -> bound)
+    | Tconstr _, Tconstr _ -> (
+        match
+          ( option_argument { schemes with expression = scheme },
+            option_argument { from with expression = instance } )
+        with
+        | Some scheme, Some instance ->
+            visit bound scheme.expression instance.expression from
+        | _ -> bound)
     | Tpoly (scheme, []), _ -> visit bound scheme instance from
     | _, Tpoly (instance, []) -> visit bound scheme instance from
     | _ -> bound
   in
-  visit [] scheme.expression instance.expression instance
+  visit [] schemes.expression instance.expression instance
 
 let compare_state ~state ~identity t =
   let same_identity () =
     match (state : Ty.t) with
-    | Variant _ | Record _ -> true
-    | Unit | Bool | Int | Tuple _ -> (
+    | Variant _ | Sum _ | Record _ -> true
+    | Unit | Bool | Int | Option _ | Tuple _ -> (
         match Types.get_desc t.expression with
         | Tconstr (path, _, _) ->
             Option.equal String.equal identity

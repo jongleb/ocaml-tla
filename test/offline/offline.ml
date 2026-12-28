@@ -271,8 +271,26 @@ let unsupported =
     rejects "T08 mutable state"
       "type t = { mutable n : int }\nlet init = { n = 0 }"
       [ "[unsupported_state]"; "M.t.n is mutable" ];
-    rejects "T08 payload variants" "type t = A of int | B\nlet init = B"
-      [ "M.t.A carries a payload" ];
+    rejects "T08 inline records" "type t = A of { n : int } | B\nlet init = B"
+      [ "[unsupported_state]"; "M.t.A carries an inline record" ];
+    rejects "T08 generalized constructors"
+      "type t = A : int -> t | B : t\nlet init = B"
+      [ "[unsupported_state]"; "M.t.A has its own result type" ];
+    rejects "T08 unsupported payloads" "type t = A of string | B\nlet init = B"
+      [ "constructor M.t.A: string is outside" ];
+    rejects "T08 recursive payloads"
+      "type t = Leaf | Node of t\nlet init = Leaf" [ "M.t is recursive" ];
+    rejects "T08 other parameterized types"
+      "type 'a box = Box of 'a\ntype t = int box\nlet init = Box 1"
+      [ "[unsupported_state]"; "parameterized" ];
+    rejects "T08 a user type named option"
+      "type 'a option = No | Yes of 'a\ntype t = int option\nlet init : t = No"
+      [ "[unsupported_state]"; "parameterized" ];
+    rejects "optional integers as inputs"
+      (around
+         "let keep (s : t) (n : int option) : t = if n = None then s else s")
+      [ "[missing_domain]"; "int option" ]
+      ~command:[ "emit"; "m.cmt" ];
     rejects "T08 eager output"
       (around "let keep s = { n = s.n }\nlet () = print_endline \"x\"")
       [ "[unsafe_initialization]"; "print_endline" ];

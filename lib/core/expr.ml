@@ -5,6 +5,7 @@ type pattern =
   | Bind of binder
   | Boolean of bool
   | Nullary of { type_name : string; name : string }
+  | Tagged of { type_name : string; name : string; arguments : pattern list }
   | Components of pattern list
   | Fields of Ty.record * (string * pattern) list
 
@@ -24,6 +25,7 @@ and desc =
   | Let of (pattern * t) list * t
   | If of t * t * t
   | Match of t * (pattern * t) list
+  | Construct of { type_name : string; name : string; arguments : t list }
   | Tuple of t list
   | Record of (string * t) list
   | Update of t * (string * t) list

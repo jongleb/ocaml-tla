@@ -119,6 +119,10 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
       (what ^ " patterns are not supported")
   in
   let several env patterns = List.fold_left_map (pattern t) env patterns in
+  let tagged type_name name patterns =
+    let env, arguments = several env patterns in
+    (env, Expr.Tagged { type_name; name; arguments })
+  in
   List.iter
     (fun ((extra : Typedtree.pat_extra), _, _) ->
       match extra with
@@ -139,6 +143,12 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
       Tpat_construct (_, { cstr_name; _ }, [], None),
       Variant { variant_name; _ } ) ->
       (env, Nullary { type_name = variant_name; name = cstr_name })
+  | ( None,
+      Tpat_construct (_, { cstr_name; _ }, patterns, None),
+      Sum { sum_name; _ } ) ->
+      tagged sum_name cstr_name patterns
+  | None, Tpat_construct (_, { cstr_name; _ }, patterns, None), Option _ ->
+      tagged Ty.option_name cstr_name patterns
   | None, Tpat_tuple _, _ ->
       let patterns =
         match Compat.tuple_pattern source with
@@ -256,16 +266,19 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
       | Some (Unlabeled components) ->
           build (Tuple (List.map descend components))
       | Some (Labeled _) | None -> unsupported "labeled tuples are")
-  | Texp_construct (_, { cstr_name; _ }, []) -> (
+  | Texp_construct (_, { cstr_name = name; _ }, arguments) -> (
+      let construct type_name =
+        build
+          (Construct { type_name; name; arguments = List.map descend arguments })
+      in
       match type_of source with
       | Unit -> build (Constant Unit)
-      | Bool -> build (Constant (Bool (String.equal cstr_name "true")))
+      | Bool -> build (Constant (Bool (String.equal name "true")))
       | Variant { variant_name; _ } ->
-          build
-            (Constant
-               (Constructor { type_name = variant_name; name = cstr_name }))
+          build (Constant (Constructor { type_name = variant_name; name }))
+      | Sum { sum_name; _ } -> construct sum_name
+      | Option _ -> construct Ty.option_name
       | Int | Record _ | Tuple _ -> unsupported "this constructor is")
-  | Texp_construct _ -> unsupported "constructors with a payload are"
   | Texp_record _ -> (
       let write (name, value) = (name, descend value) in
       match Compat.record_expression source with
@@ -446,13 +459,7 @@ and define t env location (binding : Program.binding) instance_type =
       instance_type
   in
   let key =
-    let type_key (id, ty) =
-      Printf.sprintf "%d:%s" id
-        (match (ty : Ty.t) with
-        | Variant { variant_key; _ } -> variant_key
-        | Record { record_key; _ } -> record_key
-        | Unit | Bool | Int | Tuple _ -> Ty.to_string ty)
-    in
+    let type_key (id, ty) = Printf.sprintf "%d:%s" id (Ty.key ty) in
     String.concat "|" (binding.key :: List.map type_key instance)
   in
   let chain = binding.qualified :: env.chain in
@@ -476,7 +483,8 @@ and define t env location (binding : Program.binding) instance_type =
           let env, lowered = pattern t env source in
           match lowered with
           | Bind binder -> (env, (binder, None))
-          | Wildcard | Boolean _ | Nullary _ | Components _ | Fields _ ->
+          | Wildcard | Boolean _ | Nullary _ | Tagged _ | Components _
+          | Fields _ ->
               let binder = fresh t "argument" in
               let ty = lower_type env source.pat_loc source.pat_type in
               let value : Expr.t =

@@ -28,14 +28,17 @@ let lowering instance =
         Option.to_result ~none:"a type variable; add a type annotation"
           (List.assoc_opt (Types.get_id t.expression) instance)
     | Tpoly (body, []) -> visit visiting (within body)
-    | Ttuple components ->
-        let* types =
-          all []
-            (List.map
-               (fun component () -> visit visiting (within component))
-               components)
-        in
-        Ok (Ty.Tuple types)
+    | Ttuple _ -> (
+        match Compat.tuple_type t.expression with
+        | Some (Labeled _) | None -> Error (print t ^ " is a labeled tuple")
+        | Some (Unlabeled components) ->
+            let* types =
+              all []
+                (List.map
+                   (fun component () -> visit visiting (within component))
+                   components)
+            in
+            Ok (Ty.Tuple types))
     | Tconstr (path, _ :: _, _) ->
         Error (Path.name path ^ " is a parameterized type")
     | Tconstr (path, [], _) -> resolved visiting (Program.type_ t.scope path)
@@ -61,7 +64,6 @@ let lowering instance =
           visit (key :: visiting) (inner manifest)
       | Type_abstract _, { type_manifest = None; _ } ->
           Error (name ^ " is abstract and has no visible representation")
-      | Type_open, _ -> Error (name ^ " is an extensible type")
       | Type_record (labels, _), _ ->
           let field (label : Types.label_declaration) () =
             let field_name = Ident.name label.ld_id in
@@ -97,6 +99,7 @@ let lowering instance =
                      variant_name = name;
                      constructors = (first, rest);
                    }))
+      | _ -> Error (name ^ " is an extensible or external type")
   in
   (visit [], resolved [])
 
@@ -107,6 +110,11 @@ let rec arrows t =
   match Types.get_desc t.expression with
   | Tarrow (label, argument, result, _) ->
       let rest = arrows { t with expression = result } in
+      let argument =
+        match Types.get_desc argument with
+        | Tpoly (body, []) -> body
+        | _ -> argument
+      in
       {
         rest with
         arguments = (label, { t with expression = argument }) :: rest.arguments;
@@ -144,8 +152,12 @@ let instantiate ~scheme ~outer instance =
         | Ok _ | Error _ -> bound)
     | Tarrow (_, a, b, _), Tarrow (_, c, d, _) ->
         visit (visit bound a c from) b d from
-    | Ttuple a, Ttuple b when List.compare_lengths a b = 0 ->
-        List.fold_left2 (fun bound a b -> visit bound a b from) bound a b
+    | Ttuple _, Ttuple _ -> (
+        match (Compat.tuple_type scheme, Compat.tuple_type instance) with
+        | Some (Unlabeled a), Some (Unlabeled b)
+          when List.compare_lengths a b = 0 ->
+            List.fold_left2 (fun bound a b -> visit bound a b from) bound a b
+        | _ -> bound)
     | Tpoly (scheme, []), _ -> visit bound scheme instance from
     | _, Tpoly (instance, []) -> visit bound scheme instance from
     | _ -> bound
@@ -171,7 +183,11 @@ let children t =
   let within expression = { t with expression } in
   match Types.get_desc t.expression with
   | Tarrow (_, a, b, _) -> [ within a; within b ]
-  | Ttuple types | Tconstr (_, types, _) -> List.map within types
+  | Ttuple _ ->
+      Option.fold ~none:[]
+        ~some:(fun tuple -> List.map within (Compat.components tuple))
+        (Compat.tuple_type t.expression)
+  | Tconstr (_, types, _) -> List.map within types
   | Tpoly (body, _) -> [ within body ]
   | _ -> []
 

@@ -23,16 +23,17 @@ let check world ~(init : Program.binding option) (unit : Compiled_unit.t) =
   let rec expression (source : Typedtree.expression) =
     match source.exp_desc with
     | Texp_function _ | Texp_constant _ | Texp_ident _ | Texp_lazy _ -> ()
-    | Texp_tuple parts | Texp_construct (_, _, parts) ->
-        List.iter expression parts
+    | Texp_tuple _ ->
+        Option.iter
+          (fun tuple -> List.iter expression (Compat.components tuple))
+          (Compat.tuple_expression source)
+    | Texp_construct (_, _, parts) -> List.iter expression parts
     | Texp_variant (_, argument) -> Option.iter expression argument
-    | Texp_record { fields; extended_expression = None; _ } ->
-        Array.iter
-          (fun (_, (definition : Typedtree.record_label_definition)) ->
-            match definition with
-            | Overridden (_, value) -> expression value
-            | Kept _ -> ())
-          fields
+    | Texp_record _ -> (
+        match Compat.record_expression source with
+        | Some (written, None) ->
+            List.iter (fun (_, value) -> expression value) written
+        | Some (_, Some _) | None -> evaluate source)
     | _ -> evaluate source
   in
   let binding (source : Typedtree.value_binding) =

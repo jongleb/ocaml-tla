@@ -14,15 +14,17 @@ and assertions = Enabled | Disabled
 let load artifact =
   let shown = Reject.relative artifact in
   let reject code message = Reject.fail code (shown ^ ": " ^ message) in
-  let recompile = "; compile it with ocamlc 5.3 -bin-annot" in
+  let recompile =
+    "; compile it with ocamlc " ^ Sys.ocaml_version ^ " -bin-annot"
+  in
   let guarded read path =
     match read path with
     | contents -> contents
     | exception Sys_error message -> reject "missing_artifact" message
     | exception Cmi_format.Error _ ->
         reject "incompatible_artifact"
-          ("not a compiler annotation file for OCaml " ^ Sys.ocaml_version
-         ^ recompile)
+          ("written by another compiler; this ocaml-tla was built with OCaml "
+         ^ Sys.ocaml_version ^ recompile)
     | exception Cmt_format.Error _ ->
         reject "incompatible_artifact" ("not a typed tree" ^ recompile)
     | exception (End_of_file | Failure _) ->
@@ -82,7 +84,7 @@ let load artifact =
         Filename.concat cmt.cmt_builddir source
       else source
     in
-    if Sys.file_exists path && Digest.file path <> digest then Some path
+    if Sys.file_exists path && Compat.file_digest path <> digest then Some path
     else None
   in
   let recorded_source =

@@ -1,3 +1,27 @@
 (library
  (name ocaml_tla_frontend)
  (libraries compiler-libs.common ocaml_tla_core ocaml_tla_process str unix))
+
+(rule
+ (enabled_if
+  (and
+   (>= %{ocaml_version} 5.3)
+   (< %{ocaml_version} 5.4)))
+ (action
+  (copy compat/v5_3.ml compat.ml)))
+
+(rule
+ (enabled_if
+  (and
+   (>= %{ocaml_version} 5.4)
+   (< %{ocaml_version} 5.5)))
+ (action
+  (copy compat/v5_4.ml compat.ml)))
+
+(rule
+ (enabled_if
+  (and
+   (>= %{ocaml_version} 5.5)
+   (< %{ocaml_version} 5.6)))
+ (action
+  (copy compat/v5_5.ml compat.ml)))

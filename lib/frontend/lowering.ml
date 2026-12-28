@@ -74,8 +74,12 @@ let rec refutable (pattern : Typedtree.pattern) =
   in
   match pattern.pat_desc with
   | Tpat_any | Tpat_var _ -> `Irrefutable
-  | Tpat_alias (inner, _, _, _) -> refutable inner
-  | Tpat_tuple patterns -> all patterns
+  | Tpat_alias _ ->
+      all (List.map fst (Option.to_list (Compat.alias_pattern pattern)))
+  | Tpat_tuple _ ->
+      Option.fold ~none:`Refutable
+        ~some:(fun tuple -> all (Compat.components tuple))
+        (Compat.tuple_pattern pattern)
   | Tpat_record (fields, _) -> all (List.map (fun (_, _, p) -> p) fields)
   | Tpat_construct (_, { cstr_consts; cstr_nonconsts; _ }, patterns, _)
     when cstr_consts + cstr_nonconsts = 1 ->
@@ -119,36 +123,37 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
     (fun ((extra : Typedtree.pat_extra), _, _) ->
       match extra with
       | Tpat_constraint _ | Tpat_open _ -> ()
-      | Tpat_type _ | Tpat_unpack -> unsupported "type and module")
+      | _ -> unsupported "type and module")
     source.pat_extra;
   let ty = lower_type env source.pat_loc source.pat_type in
-  match (source.pat_desc, ty) with
-  | Tpat_any, _ -> (env, Wildcard)
-  | (Tpat_var (id, _, _) | Tpat_alias ({ pat_desc = Tpat_any; _ }, id, _, _)), _
-    ->
+  match (Pattern_name.of_pattern source, source.pat_desc, ty) with
+  | Some id, _, _ ->
       let binder = fresh t (Ident.name id) in
       ( { env with locals = Locals.add (Ident.unique_name id) binder env.locals },
         Bind binder )
-  | Tpat_construct (_, _, [], None), Unit -> (env, Wildcard)
-  | Tpat_construct (_, { cstr_name; _ }, [], None), Bool ->
+  | None, Tpat_any, _ -> (env, Wildcard)
+  | None, Tpat_construct (_, _, [], None), Unit -> (env, Wildcard)
+  | None, Tpat_construct (_, { cstr_name; _ }, [], None), Bool ->
       (env, Boolean (String.equal cstr_name "true"))
-  | Tpat_construct (_, { cstr_name; _ }, [], None), Variant { variant_name; _ }
-    ->
+  | ( None,
+      Tpat_construct (_, { cstr_name; _ }, [], None),
+      Variant { variant_name; _ } ) ->
       (env, Nullary { type_name = variant_name; name = cstr_name })
-  | Tpat_tuple patterns, _ ->
+  | None, Tpat_tuple _, _ ->
+      let patterns =
+        match Compat.tuple_pattern source with
+        | Some (Unlabeled patterns) -> patterns
+        | Some (Labeled _) | None -> unsupported "labeled tuple"
+      in
       let env, patterns = several env patterns in
       (env, Components patterns)
-  | Tpat_record (fields, _), Record record ->
-      let env, patterns = several env (List.map (fun (_, _, p) -> p) fields) in
-      let names =
-        List.map
-          (fun (_, (label : Types.label_description), _) -> label.lbl_name)
-          fields
-      in
-      (env, Fields (record, List.combine names patterns))
-  | Tpat_alias _, _ -> unsupported "alias"
-  | Tpat_or _, _ -> unsupported "or"
-  | Tpat_constant _, _ -> unsupported "constant"
+  | None, Tpat_record _, Record record ->
+      let fields = Option.value ~default:[] (Compat.record_pattern source) in
+      let env, patterns = several env (List.map snd fields) in
+      (env, Fields (record, List.combine (List.map fst fields) patterns))
+  | None, Tpat_alias _, _ -> unsupported "alias"
+  | None, Tpat_or _, _ -> unsupported "or"
+  | None, Tpat_constant _, _ -> unsupported "constant"
   | _ -> unsupported "these"
 
 let rec lower t env (source : Typedtree.expression) : Expr.t =
@@ -246,7 +251,11 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
       let scrutinee = descend scrutinee in
       build (Match (scrutinee, cases sources partial))
   | Texp_match (_, _, _ :: _, _) -> unsupported "effect handlers are"
-  | Texp_tuple components -> build (Tuple (List.map descend components))
+  | Texp_tuple _ -> (
+      match Compat.tuple_expression source with
+      | Some (Unlabeled components) ->
+          build (Tuple (List.map descend components))
+      | Some (Labeled _) | None -> unsupported "labeled tuples are")
   | Texp_construct (_, { cstr_name; _ }, []) -> (
       match type_of source with
       | Unit -> build (Constant Unit)
@@ -257,26 +266,21 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
                (Constructor { type_name = variant_name; name = cstr_name }))
       | Int | Record _ | Tuple _ -> unsupported "this constructor is")
   | Texp_construct _ -> unsupported "constructors with a payload are"
-  | Texp_record { fields; extended_expression; _ } -> (
-      let written =
-        List.filter_map
-          (fun ( (label : Types.label_description),
-                 (definition : Typedtree.record_label_definition) ) ->
-            match definition with
-            | Overridden (_, value) -> Some (label.lbl_name, descend value)
-            | Kept _ -> None)
-          (Array.to_list fields)
-      in
-      match extended_expression with
-      | None -> build (Record written)
-      | Some base -> build (Update (descend base, written)))
-  | Texp_field (record, _, label) ->
-      build (Field (descend record, label.lbl_name))
+  | Texp_record _ -> (
+      let write (name, value) = (name, descend value) in
+      match Compat.record_expression source with
+      | Some (written, None) -> build (Record (List.map write written))
+      | Some (written, Some base) ->
+          let written = List.map write written in
+          build (Update (descend base, written))
+      | None -> unsupported "this record is")
+  | Texp_field _ -> (
+      match Compat.field_expression source with
+      | Some (record, name) -> build (Field (descend record, name))
+      | None -> unsupported "this field is")
   | Texp_sequence (first, second) ->
       let first = descend first in
       build (Let ([ (Wildcard, first) ], descend second))
-  | Texp_open ({ open_expr = { mod_desc = Tmod_ident _; _ }; _ }, body) ->
-      descend body
   | Texp_assert (condition, _) -> (
       (match (Program.scope_unit env.scope).assertions with
       | Enabled -> ()
@@ -296,18 +300,24 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
       | _ ->
           let condition = descend condition in
           build (Assert (site t env Assertion location, condition)))
-  | Texp_apply (callee, arguments) -> apply t env source callee arguments
+  | Texp_apply _ -> (
+      match Compat.application source with
+      | Some (callee, arguments) -> apply t env source callee arguments
+      | None -> unsupported "this call is")
   | Texp_function _ -> unsupported "functions as values are"
   | Texp_setfield _ -> unsupported "mutation is"
   | Texp_array _ -> unsupported "arrays are"
   | Texp_while _ | Texp_for _ -> unsupported "loops are"
   | Texp_try _ -> unsupported "exception handlers are"
   | Texp_lazy _ -> unsupported "lazy values are"
-  | Texp_letmodule _ | Texp_pack _ ->
-      unsupported "local and first-class modules are"
+  | Texp_pack _ -> unsupported "first-class modules are"
   | Texp_variant _ -> unsupported "polymorphic variants are"
   | Texp_letop _ -> unsupported "binding operators are"
-  | _ -> unsupported "this expression is"
+  | _ -> (
+      match Compat.local_open source with
+      | Some ({ open_expr = { mod_desc = Tmod_ident _; _ }; _ }, body) ->
+          descend body
+      | Some _ | None -> unsupported "this expression is")
 
 and case : type k. t -> env -> k Typedtree.case -> Expr.pattern * Expr.t =
  fun t env source ->

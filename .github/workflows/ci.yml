@@ -7,14 +7,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
+        ocaml: [5.3.0, 5.4.0, 5.5.1]
+        include:
+          - os: macos-latest
+            ocaml: 5.5.1
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: ocaml/setup-ocaml@v3
         with:
-          ocaml-compiler: 5.3.0
+          ocaml-compiler: ${{ matrix.ocaml }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -23,7 +27,7 @@ jobs:
         with:
           path: ~/.cache/ocaml-tla
           key: tla2tools-${{ hashFiles('scripts/setup-tlc.sh') }}
-      - run: opam install dune.3.21.1 cmdliner.2.1.0 yojson.3.0.0
+      - run: opam install dune.3.24.1 cmdliner.2.1.1 yojson.3.0.0
       - run: opam exec -- dune build @all
       - run: ./scripts/setup-tlc.sh
       - run: opam exec -- dune runtest

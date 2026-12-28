@@ -65,44 +65,34 @@ let binding attributes =
     let rec elements (expression : Parsetree.expression) =
       match expression.pexp_desc with
       | Pexp_construct ({ txt = Lident "[]"; _ }, None) -> []
-      | Pexp_construct
-          ( { txt = Lident "::"; _ },
-            Some { pexp_desc = Pexp_tuple [ head; tail ]; _ } ) ->
-          integer head :: elements tail
+      | Pexp_construct ({ txt = Lident "::"; _ }, Some cell) -> (
+          match Compat.tuple_syntax cell with
+          | Some (Unlabeled [ head; tail ]) -> integer head :: elements tail
+          | Some _ | None -> malformed ())
+      | _ -> malformed ()
+    in
+    let pair (tuple : Parsetree.expression list) =
+      match tuple with
+      | [
+       {
+         pexp_desc =
+           Pexp_constant { pconst_desc = Pconst_string (parameter, _, _); _ };
+         _;
+       };
+       values;
+      ] ->
+          {
+            parameter;
+            values = integers ~location parameter (elements values);
+            location = Some location;
+          }
       | _ -> malformed ()
     in
     match attribute.attr_payload with
-    | PStr
-        [
-          {
-            pstr_desc =
-              Pstr_eval
-                ( {
-                    pexp_desc =
-                      Pexp_tuple
-                        [
-                          {
-                            pexp_desc =
-                              Pexp_constant
-                                {
-                                  pconst_desc = Pconst_string (parameter, _, _);
-                                  _;
-                                };
-                            _;
-                          };
-                          values;
-                        ];
-                    _;
-                  },
-                  [] );
-            _;
-          };
-        ] ->
-        {
-          parameter;
-          values = integers ~location parameter (elements values);
-          location = Some location;
-        }
+    | PStr [ { pstr_desc = Pstr_eval (expression, []); _ } ] -> (
+        match Compat.tuple_syntax expression with
+        | Some (Unlabeled parts) -> pair parts
+        | Some (Labeled _) | None -> malformed ())
     | PStr _ | PSig _ | PTyp _ | PPat _ -> malformed ()
   in
   let assign current role (attribute : Parsetree.attribute) =

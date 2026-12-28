@@ -12,11 +12,11 @@ liveness, concurrency or code outside the model.
 
 ## Install
 
-Needs OCaml 5.3, Java 17 or later, and a POSIX system.
+Needs OCaml 5.3, 5.4 or 5.5, Java 17 or later, and a POSIX system.
 
 ```sh
-opam switch create . 5.3.0 --no-install
-opam install dune.3.21.1 cmdliner.2.1.0 yojson.3.0.0
+opam switch create . 5.5.1 --no-install   # or the switch of your project
+opam install dune cmdliner yojson
 dune build
 ./scripts/setup-tlc.sh      # downloads TLC 1.8.0 to ~/.cache/ocaml-tla
 ```
@@ -24,6 +24,13 @@ dune build
 The script checks a pinned SHA-256. The TLA+ project rebuilds its v1.8.0 files in
 place, so a new download can stop matching; the script then prints the new digest
 and how to accept it. To use another jar, set `TLA2TOOLS_JAR` or pass `--tlc-jar`.
+
+Compiled files can be read only by the compiler version that wrote them, so
+install the tool into the switch of the project you check, as you would merlin:
+
+```sh
+opam pin add ocaml-tla /path/to/ocaml-tla
+```
 
 ## A small example
 
@@ -131,6 +138,22 @@ count bytes from 0, as in OCaml's own messages. In a trace, `matching_calls`
 above 1 means other calls lead to the same state, so the one shown is only one
 possible cause.
 
+## As a Dune test
+
+With `(lang dune 3.21)`, this fails `dune runtest` when a property breaks:
+
+```dune
+(library
+ (name shop_tla)
+ (libraries shop))
+
+(rule
+ (alias runtest)
+ (deps %{cmt:shop_tla} %{cmt:../src/bank} %{cmt:../src/shop})
+ (action
+  (run ocaml-tla check %{cmt:shop_tla} -I ../src/.shop.objs/byte)))
+```
+
 ## Supported OCaml
 
 Supported: `unit`, `bool`, `int`, constant variants, tuples, immutable records;
@@ -140,7 +163,8 @@ Supported: `unit`, `bool`, `int`, constant variants, tuples, immutable records;
 Anything else that an action, `init` or a property reaches is refused, with its
 location and call chain. That includes mutation, recursion, exceptions, closures,
 labeled arguments, strings, floats, lists, options and other constructors with a
-payload, or-patterns, constant patterns, guards, functors and multiplication.
+payload, labeled tuples, or-patterns, constant patterns, guards, functors and
+multiplication.
 Such code is fine where the model does not reach it, as long as loading the
 module does not run it.
 
@@ -169,5 +193,6 @@ dune build @runtest-tlc   # live: needs TLC, fails without it
 
 Both suites compare the translation with the real compiled functions, explored by
 a separate enumerator in `test/support/native.ml`. The 24 models in
-`test/generated` come from fixed seeds. All compiler-dependent code is in
-`lib/frontend`.
+`test/generated` come from fixed seeds. Only `lib/frontend` uses the compiler's libraries. What differs between versions is behind
+`compat.mli`; to support another one, add its implementation to
+`lib/frontend/compat` and a rule to `lib/frontend/dune`.

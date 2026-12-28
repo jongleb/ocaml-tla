@@ -230,6 +230,11 @@ let unsupported =
     rejects "T08 ignored code is still translated when called"
       (around "let[@tla.ignore] slow s = { n = s.n * 2 }\nlet keep s = slow s")
       [ "Stdlib.(*)"; "M.keep -> M.slow" ];
+    accepts "local opens"
+      (around
+         "module K = struct let one = 1 end\n\
+          let keep s = let open K in { n = K.(s.n + one) - one }")
+      [ "uses       M.K.one" ];
     case "recursion" "[recursion]"
       "let rec down n = if n = 0 then 0 else down (n - 1)\n\
        let keep s = { n = down s.n }";
@@ -303,6 +308,24 @@ let unsupported =
             if result.code <> 2 then Suite.fail "exit %d" result.code;
             Suite.contains result.stdout ~part:"[assertions_disabled]"));
   ]
+
+let labeled_tuples =
+  if Sys.ocaml_version < "5.4" then []
+  else
+    [
+      rejects "labeled tuples in the state"
+        "type t = x:int * y:int\n\
+         let init = (~x:1, ~y:2)\n\
+         let flip ((~x, ~y) : t) : t = (~x:y, ~y:x)"
+        [ "[unsupported_state]"; "labeled tuple" ];
+      rejects "labeled tuples inside an action"
+        (around "let keep s = let ~a, ~b = (~a:s.n, ~b:1) in { n = a - b }")
+        [ "labeled tuple" ];
+      rejects "labeled tuples in a domain"
+        (wallet "[@@tla.domain (~amount:\"amount\", [1])]")
+        [ "[malformed_attribute]" ]
+        ~command:emit_wallet;
+    ]
 
 let bank_interface =
   "type t\n\
@@ -822,7 +845,7 @@ let backend =
               Cli.run ~directory
                 ~environment:
                   [ ("PATH", Filename.concat directory "bin:/bin:/usr/bin") ]
-                [ "check"; "m.cmt"; "--tlc-jar"; "fake.jar"; "--timeout"; "3" ]
+                [ "check"; "m.cmt"; "--tlc-jar"; "fake.jar"; "--timeout"; "8" ]
             in
             if result.code <> 4 then Suite.fail "exit %d" result.code;
             Suite.contains result.stdout ~part:"[timeout]";
@@ -841,4 +864,5 @@ let backend =
 let () =
   Suite.run ~jobs:6
     (List.map lowered Subjects.all
-    @ domains @ discovery @ unsupported @ units @ workspace @ output @ backend)
+    @ domains @ discovery @ unsupported @ labeled_tuples @ units @ workspace
+    @ output @ backend)

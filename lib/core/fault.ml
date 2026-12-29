@@ -5,6 +5,6 @@ let tag = function At site -> site.tag | Unordered _ -> unordered_tag
 
 let merge a b =
   match (a, b) with
-  | At { kind = Range; _ }, At { kind = Range; _ } -> a
+  | At { kind = Range | Items; _ }, At { kind = Range | Items; _ } -> a
   | (Unordered _ as fault), _ | _, (Unordered _ as fault) -> fault
   | At a, At b -> Unordered (a, b)

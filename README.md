@@ -188,8 +188,13 @@ let tick s ~now = if (now -. s.since > 30.) [@tla.either] then lose s else s
 This works on any `bool` expression, which is then neither translated nor evaluated, and
 the compiler ignores the mark. Every evaluation picks anew, so two readings of one clock
 may disagree and a trace may show something that cannot happen; a trace names the answers
-it depends on. To ask once, bind the result with `let`. The mark is refused in `init`, in
-properties and in functions applied to each item of a list. The report lists every one.
+it depends on. To ask once, bind the result with `let`. The mark is refused in `init` and in
+properties. The report lists every one.
+
+In a function given to `List.filter`, `List.map` and the like, each item gets its own
+answer, for lists of up to 4 items. A longer list ends the check as inconclusive;
+`[@tla.either 6]` allows for 6 items, and 10 is the most. Every item doubles the cases,
+so keep the lists of a model short. A list function inside another one cannot use it.
 
 A type can be kept out of the model too, along with its implementation:
 

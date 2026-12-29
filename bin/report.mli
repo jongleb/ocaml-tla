@@ -33,4 +33,5 @@ val exit_code : status -> int
 val values_text : Value.t list -> string
 val assumptions : t -> assumption list
 val fault_text : Fault.t -> string
+val extent_text : Model.extent -> string option
 val call_text : Ocaml_tla_tlc.Replay.call -> string

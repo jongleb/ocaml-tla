@@ -179,19 +179,50 @@ let opaque (item : Typedtree.structure_item) =
 let opaques (unit : Compiled_unit.t) =
   List.filter_map opaque unit.structure.str_items
 
+type decision = Decided | Either of { items : int }
+
 let either (expression : Typedtree.expression) =
   let attributes =
     List.concat
       (expression.exp_attributes
       :: List.map (fun (_, _, attributes) -> attributes) expression.exp_extra)
   in
-  if
-    List.exists
+  match
+    List.partition
       (fun (attribute : Parsetree.attribute) ->
         String.equal attribute.attr_name.txt "tla.either")
-      attributes
-  then single "tla.either" attributes
-  else Unmarked
+      (ours attributes)
+  with
+  | [], _ -> Decided
+  | _, other :: _ | _ :: other :: _, [] ->
+      unsupported other "a single tla.either"
+  | [ { attr_payload; attr_loc; _ } ], [] -> (
+      let malformed () =
+        Reject.fail ~location:attr_loc "malformed_attribute"
+          "expected [@tla.either], or [@tla.either 6] for lists of up to 6 \
+           items; the limit is 10"
+      in
+      match attr_payload with
+      | PStr [] -> Either { items = 4 }
+      | PStr
+          [
+            {
+              pstr_desc =
+                Pstr_eval
+                  ( {
+                      pexp_desc =
+                        Pexp_constant
+                          { pconst_desc = Pconst_integer (digits, None); _ };
+                      _;
+                    },
+                    [] );
+              _;
+            };
+          ] -> (
+          match int_of_string_opt digits with
+          | Some items when items >= 1 && items <= 10 -> Either { items }
+          | Some _ | None -> malformed ())
+      | PStr _ | PSig _ | PTyp _ | PPat _ -> malformed ())
 
 let state attributes = single "tla.state" attributes
 let model attributes = single "tla.model" attributes
@@ -246,14 +277,14 @@ let reject_misplaced (unit : Compiled_unit.t) =
       expr =
         (fun self source ->
           (match (either source, Types.get_desc source.exp_type) with
-          | Unmarked, _ -> ()
-          | Marked, Tconstr (path, [], _) when Path.same path Predef.path_bool
+          | Decided, _ -> ()
+          | Either _, Tconstr (path, [], _) when Path.same path Predef.path_bool
             ->
               accept (fun _ -> ()) source.exp_attributes;
               List.iter
                 (fun (_, _, attributes) -> accept (fun _ -> ()) attributes)
                 source.exp_extra
-          | Marked, _ ->
+          | Either _, _ ->
               Reject.fail ~location:source.exp_loc "unsupported_attribute"
                 "[@tla.either] goes on a bool, after its parentheses: (a > b) \
                  [@tla.either]");

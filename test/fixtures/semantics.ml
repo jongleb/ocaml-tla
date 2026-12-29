@@ -429,3 +429,22 @@ module Patience = struct
   let reply s (loud : bool) = answer s ~loud
   let[@tla.invariant] fresh s = s.phase <> Lost || not s.seen
 end
+
+module Budget = struct
+  type start = { id : int; since : float }
+  type t = { starts : start list; tired : int }
+
+  let init = { starts = []; tired = 0 }
+  let recent start = (start.since < 600.) [@tla.either]
+  let start s = if List.length s.starts > 2 then s else { s with starts = { id = List.length s.starts; since = 0. } :: s.starts }
+
+  let sweep s =
+    let starts = List.filter recent s.starts in
+    { starts; tired = List.length s.starts - List.length starts }
+
+  let weigh s =
+    let weight { id; since } total = if (since > 60.) [@tla.either 3] && id < 2 then total + id else total in
+    { s with tired = List.fold_right weight s.starts 0 }
+
+  let[@tla.invariant] rested s = s.tired < 3 || List.is_empty s.starts
+end

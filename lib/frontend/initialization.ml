@@ -18,7 +18,7 @@ let check world ~(init : Program.binding option) (unit : Compiled_unit.t) =
           { id; params = []; choices = []; body; span = body.span }
         in
         match Eval.call (func :: Lowering.functions lowering) id [] with
-        | Ok _ | Error (At { kind = Range; _ }) -> ()
+        | Ok _ | Error (At { kind = Range | Items; _ }) -> ()
         | Error (At { kind = Assertion; _ } | Unordered _) ->
             unsafe expression.exp_loc "an assertion fails")
   in

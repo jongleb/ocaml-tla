@@ -1,4 +1,16 @@
-type choice = { binder : Expr.binder; text : string; span : Span.t }
+(** Which evaluations of the expression a choice stands for. *)
+type extent =
+  | Once of { items : int }
+      (** Inside a list function, for up to so many items. *)
+  | Item of int  (** Counted from 1. *)
+  | Item_from_end of int
+
+type choice = {
+  binder : Expr.binder;
+  text : string;
+  extent : extent;
+  span : Span.t;
+}
 (** A boolean the model is free to pick, in place of the expression [text]. *)
 
 type func = {

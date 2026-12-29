@@ -133,6 +133,16 @@ let site_text (site : Site.t) =
   | Range ->
       Printf.sprintf "integer range exceeded in %s at %s" site.owner
         (Span.to_string site.span)
+  | Items ->
+      Printf.sprintf
+        "a list in %s has more items than [@tla.either] allows for at %s; \
+         write [@tla.either 6] to allow for 6"
+        site.owner (Span.to_string site.span)
+
+let extent_text = function
+  | Model.Once _ -> None
+  | Item n -> Some (Printf.sprintf "item %d" n)
+  | Item_from_end n -> Some (Printf.sprintf "item %d from the end" n)
 
 let fault_text = function
   | Fault.At site -> site_text site

@@ -1,4 +1,11 @@
-type choice = { binder : Expr.binder; text : string; span : Span.t }
+type extent = Once of { items : int } | Item of int | Item_from_end of int
+
+type choice = {
+  binder : Expr.binder;
+  text : string;
+  extent : extent;
+  span : Span.t;
+}
 
 type func = {
   id : string;

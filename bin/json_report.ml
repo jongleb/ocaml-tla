@@ -105,6 +105,8 @@ let print t =
           failure "assertion" owner span
       | Evaluation_failed (At { kind = Range; owner; span; _ }) ->
           failure "integer_range" owner span
+      | Evaluation_failed (At { kind = Items; owner; span; _ }) ->
+          failure "list_items" owner span
       | Evaluation_failed (Unordered (first, _)) ->
           failure "evaluation_order" first.owner first.span
     in
@@ -133,6 +135,10 @@ let print t =
                     [
                       ("expression", `String choice.text);
                       ("value", `Bool decision);
+                      ( "applies_to",
+                        optional
+                          (fun text -> `String text)
+                          (extent_text choice.extent) );
                       source choice.span;
                     ])
                 decisions,

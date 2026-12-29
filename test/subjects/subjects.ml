@@ -317,6 +317,49 @@ let patience =
             s.seen);
     }
 
+let budget =
+  let open Semantics.Budget in
+  let settle s =
+    {
+      s with
+      starts = List.map (fun start -> { start with since = 0. }) s.starts;
+    }
+  in
+  let rec aged = function
+    | [] -> [ [] ]
+    | start :: rest ->
+        List.concat_map
+          (fun rest -> [ start :: rest; { start with since = 900. } :: rest ])
+          (aged rest)
+  in
+  let either name act =
+    List.init 8 (fun picked ->
+        ( name,
+          fun s ->
+            let choices = aged s.starts in
+            settle
+              (act
+                 {
+                   s with
+                   starts = List.nth choices (picked mod List.length choices);
+                 }) ))
+  in
+  semantics "Budget"
+    {
+      Native.init;
+      actions =
+        (("start", start) :: either "sweep" sweep) @ either "weigh" weigh;
+      properties = [ (property "Budget.rested", rested) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ starts = %s; tired = %d }"
+            (list
+               (fun { id; _ } ->
+                 Printf.sprintf "{ id = %d; since = <float> }" id)
+               s.starts)
+            s.tired);
+    }
+
 let parcel =
   let open Semantics.Parcel in
   let kept s = function Ok next -> next | Error _ -> s in
@@ -578,6 +621,7 @@ let all =
     backoff;
     till;
     patience;
+    budget;
     parcel;
     light;
     semantics "Overflowing"

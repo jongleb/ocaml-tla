@@ -327,6 +327,45 @@ let () =
           };
         checked
           {
+            title = "a list longer than its choices is inconclusive";
+            source =
+              "type t = { items : float list; n : int }\n\
+               let init = { items = [ 1.; 2.; 3.; 4.; 5. ]; n = 5 }\n\
+               let count s = { s with n = List.length (List.filter (fun x -> \
+               (x > 2.) [@tla.either]) s.items) }\n\
+               let[@tla.invariant] some s = s.n <> 1";
+            arguments = [];
+            code = 4;
+            says = [ "INCONCLUSIVE"; "a list in M.count has more items" ];
+          };
+        checked
+          {
+            title = "a trace names the items its choices are for";
+            source =
+              "type t = { items : float list; n : int }\n\
+               let init = { items = [ 1.; 2.; 3.; 4.; 5. ]; n = 5 }\n\
+               let count s = { s with n = List.length (List.filter (fun x -> \
+               (x > 2.) [@tla.either 5]) s.items) }\n\
+               let[@tla.invariant] some s = s.n <> 1";
+            arguments = [];
+            code = 1;
+            says = [ "   when x > 2. is true for item 5\nstates" ];
+          };
+        checked
+          {
+            title = "items of a fold from the right are counted from the end";
+            source =
+              "type t = { items : float list; n : int }\n\
+               let init = { items = [ 1.; 2.; 3.; 4.; 5. ]; n = 5 }\n\
+               let count s = { s with n = List.fold_right (fun x n -> if (x > \
+               2.) [@tla.either 5] then n + 1 else n) s.items 0 }\n\
+               let[@tla.invariant] some s = s.n <> 1";
+            arguments = [];
+            code = 1;
+            says = [ "is true for item 5 from the end" ];
+          };
+        checked
+          {
             title = "several actions with one result count one state";
             source =
               "type t = A | B\n\

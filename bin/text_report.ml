@@ -57,8 +57,9 @@ let print t =
       in
       line "%d  %-*s  %s%s" index width (call_text step.call) outcome note;
       List.iter
-        (fun (({ text; _ } : Model.choice), decision) ->
-          line "   when %s is %b" text decision)
+        (fun (({ text; extent; _ } : Model.choice), decision) ->
+          line "   when %s is %b%s" text decision
+            (Option.fold ~none:"" ~some:(( ^ ) " for ") (extent_text extent)))
         decided)
     steps;
   let describe (analysis : Analysis.t) =

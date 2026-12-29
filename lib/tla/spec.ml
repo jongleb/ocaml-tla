@@ -539,7 +539,7 @@ let of_model (model : Model.t) =
        (List.filter_map
           (fun (site : Site.t) ->
             match site.kind with
-            | Range -> Some (Text site.tag)
+            | Range | Items -> Some (Text site.tag)
             | Assertion -> None)
           model.sites));
   let is_range x = Infix ("\\in", Item (x, 2), Name range_faults) in
@@ -676,7 +676,8 @@ let of_model (model : Model.t) =
               text
                 (match site.kind with
                 | Assertion -> "assertion"
-                | Range -> "range") );
+                | Range -> "range"
+                | Items -> "items") );
             ("function", text site.owner);
             ("source", Span.to_json site.span);
           ] )

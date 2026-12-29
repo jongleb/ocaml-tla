@@ -159,9 +159,9 @@ let fresh t name : Expr.binder =
   t.binders <- t.binders + 1;
   { name; id = t.binders }
 
-let choose t text span : Expr.t =
+let choose t text extent span : Expr.t =
   let binder = fresh t "either" in
-  t.choices <- { binder; text; span } :: t.choices;
+  t.choices <- { binder; text; extent; span } :: t.choices;
   { desc = Variable binder; ty = Bool; span }
 
 let choices t id =
@@ -172,7 +172,8 @@ let invoke t id values =
     ( id,
       values
       @ List.map
-          (fun ({ text; span; _ } : Model.choice) -> choose t text span)
+          (fun ({ text; extent; span; _ } : Model.choice) ->
+            choose t text extent span)
           (choices t id) )
 
 let choosing t work =
@@ -186,7 +187,10 @@ let choosing t work =
 
 let site t env kind location : Site.t =
   let label =
-    match (kind : Site.kind) with Assertion -> "assert" | Range -> "range"
+    match (kind : Site.kind) with
+    | Assertion -> "assert"
+    | Range -> "range"
+    | Items -> "items"
   in
   let site : Site.t =
     {
@@ -313,8 +317,8 @@ let unseen location ty arguments : Expr.t =
 
 let rec lower t env (source : Typedtree.expression) : Expr.t =
   match Annotation.either source with
-  | Unmarked -> translate t env source
-  | Marked ->
+  | Decided -> translate t env source
+  | Either { items } ->
       let bare =
         Untypeast.untype_expression
           { source with exp_attributes = []; exp_extra = [] }
@@ -327,6 +331,7 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
       choose t
         (String.concat " "
            (List.map String.trim (String.split_on_char '\n' text)))
+        (Once { items })
         (Reject.span source.exp_loc)
 
 and translate t env (source : Typedtree.expression) : Expr.t =
@@ -977,16 +982,92 @@ and standard t env location ty name arguments : Expr.t =
     build
       (Construct { type_name = Ty.result_name; name; arguments = [ content ] })
   in
-  let fold list initial step =
+  let fold ?(counted = `From_start) list initial step =
     let accumulator = fresh t "reached" and item = fresh t "item" in
     let ty = initial.Expr.ty in
-    let outside = t.choices in
-    let step = step (variable accumulator ty) (variable item (element list)) in
-    if List.compare_lengths t.choices outside <> 0 then
-      unsupported
-        "[@tla.either] is not supported in a function applied to each item of \
-         a list";
-    make ty (Fold { list; initial; accumulator; item; step })
+    let step, chosen =
+      choosing t (fun () ->
+          step (variable accumulator ty) (variable item (element list)))
+    in
+    let per_item items =
+      let decisions = Ty.Tuple (List.map (fun _ -> Ty.Bool) chosen) in
+      let row index =
+        let extent : Model.extent =
+          match counted with
+          | `From_start -> Item (index + 1)
+          | `From_end -> Item_from_end (index + 1)
+        in
+        make decisions
+          (Tuple
+             (List.map
+                (fun ({ text; span; _ } : Model.choice) ->
+                  choose t text extent span)
+                chosen))
+      in
+      let ahead = Ty.List decisions in
+      let both = Ty.Tuple [ ahead; ty ] in
+      let left = fresh t "left" and later = fresh t "later" in
+      let paired = fresh t "paired" and result = fresh t "result" in
+      let next =
+        make both
+          (Match
+             ( variable left ahead,
+               [
+                 {
+                   pattern =
+                     Cons
+                       ( Components
+                           (List.map
+                              (fun ({ binder; _ } : Model.choice) ->
+                                Expr.Bind binder)
+                              chosen),
+                         Bind later );
+                   guard = None;
+                   body = make both (Tuple [ variable later ahead; step ]);
+                 };
+                 {
+                   pattern = Wildcard;
+                   guard = None;
+                   body = make both (Fail (site t env Items location));
+                 };
+               ] ))
+      in
+      let folded =
+        make both
+          (Fold
+             {
+               list;
+               initial =
+                 make both
+                   (Tuple [ make ahead (List (List.init items row)); initial ]);
+               accumulator = paired;
+               item;
+               step =
+                 make both
+                   (Let
+                      ( [
+                          ( Components [ Bind left; Bind accumulator ],
+                            variable paired both );
+                        ],
+                        next ));
+             })
+      in
+      make ty
+        (Let
+           ( [ (Components [ Wildcard; Bind result ], folded) ],
+             variable result ty ))
+    in
+    let widest items (choice : Model.choice) =
+      match choice.extent with
+      | Once choice -> max items choice.items
+      | Item _ | Item_from_end _ ->
+          unsupported
+            "[@tla.either] is not supported in a list function inside another \
+             list function"
+    in
+    match chosen with
+    | [] -> make ty (Fold { list; initial; accumulator; item; step })
+    | chosen -> per_item (List.fold_left widest 1 chosen)
   in
   let branch condition (yes : Expr.t) no =
     make yes.ty (If (condition, yes, no))
@@ -1142,8 +1223,8 @@ and standard t env location ty name arguments : Expr.t =
   | "List.fold_right", [ f; list; initial ] ->
       using ty f (fun f ->
           both list initial (fun list initial ->
-              fold (reversed list) initial (fun reached item ->
-                  f [ item; reached ])))
+              fold ~counted:`From_end (reversed list) initial
+                (fun reached item -> f [ item; reached ])))
   | "Option.some", [ a ] -> some (value a)
   | "Option.is_some", [ option ] ->
       on_option (value option) ~none:(truth false) ~some:(fun _ -> truth true)

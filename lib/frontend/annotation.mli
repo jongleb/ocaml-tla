@@ -19,9 +19,12 @@ val binding : Parsetree.attributes -> binding
 val state : Parsetree.attributes -> mark
 val model : Parsetree.attributes -> mark
 
-val either : Typedtree.expression -> mark
-(** Whether the model may take the expression as true and as false. *)
+type decision =
+  | Decided
+  | Either of { items : int }
+      (** Taken as true and as false, in lists for up to so many items. *)
 
+val either : Typedtree.expression -> decision
 val opaques : Compiled_unit.t -> opaque list
 
 val checked_values :

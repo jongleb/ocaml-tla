@@ -331,11 +331,14 @@ let unsupported =
       "let keep s = if List.mem 1.5 [ 2. ] then s else { n = s.n }";
     case "an either on a number" "(a > b)"
       "let keep s = if s.n > (0 [@tla.either]) then s else { n = s.n }";
-    case "an either inside a list function" "applied to each item"
+    case "an either inside two list functions" "inside another list function"
       "let late n = (float_of_int n > 1.5) [@tla.either]\n\
-       let keep s = { n = List.length (List.filter late [ s.n ]) }";
+       let keep s = { n = List.length (List.filter (List.exists late) [ [ s.n \
+       ] ]) }";
+    case "an either for too many items" "the limit is 10"
+      "let keep s = if (1.5 > 2.) [@tla.either 11] then s else { n = s.n }";
     case "an either with a payload" "[malformed_attribute]"
-      "let keep s = if (1.5 > 2.) [@tla.either 1] then s else { n = s.n }";
+      "let keep s = if (1.5 > 2.) [@tla.either \"x\"] then s else { n = s.n }";
     case "too many choices" "14 [@tla.either]"
       "let c s = if (1. > 2.) [@tla.either] then s else { n = s.n }\n\
        let d s = c (c (c (c (c (c (c s))))))\n\

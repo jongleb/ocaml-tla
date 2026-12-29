@@ -86,7 +86,7 @@ let run request =
     let excluded = ref [] in
     let exclude export reason = excluded := { export; reason } :: !excluded in
     let build_action name (binding : Program.binding) used_at
-        (arrows : Type_lowering.arrows) =
+        (arrows : Type_lowering.arrows) successor =
       let location = binding.definition.vb_loc in
       let annotated =
         (Annotation.binding binding.definition.vb_attributes).domains
@@ -271,7 +271,10 @@ let run request =
                 None)
           parameters
       in
-      let func = attempt (fun () -> Lowering.entry lowering binding used_at) in
+      let func =
+        attempt (fun () ->
+            Lowering.transition lowering binding used_at successor)
+      in
       let action func : Model.action =
         { name; func; parameters = complete; span = info.action_span }
       in
@@ -297,8 +300,8 @@ let run request =
             | _ -> role
           in
           match (role, Export.classify state role target used_at) with
-          | _, Transition (binding, used_at, arrows) ->
-              Some (build_action name binding used_at arrows)
+          | _, Transition { binding; used_at; arrows; successor } ->
+              Some (build_action name binding used_at arrows successor)
           | ( Action,
               (Not_a_transition reason | Overlooked reason | Suspicious reason)
             ) ->
@@ -594,7 +597,8 @@ let checkable analysis =
         [
           Diagnostic.error "no_actions"
             (Printf.sprintf
-               "%s exports no action; an action has type t -> ... -> t" root);
+               "%s exports no action; an action takes t first and returns it"
+               root);
         ]
   | { invariants = []; assertions = []; root; _ } ->
       Error

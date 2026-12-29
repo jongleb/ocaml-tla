@@ -18,5 +18,14 @@ val state_occurrences : state:Ty.t -> identity:string option -> t -> t list
 type match_ = Same | Other
 
 val compare_state : state:Ty.t -> identity:string option -> t -> match_
+
+(** What a returned type wraps, when it is one of the usual wrappers. *)
+type carried =
+  | Nothing
+  | Product of t list
+  | Maybe of t  (** An [option]. *)
+  | Either of { ok : t; error : t }  (** A [result]. *)
+
+val carried : t -> carried
 val variables : t -> [ `Monomorphic | `Polymorphic ]
 val print : t -> string

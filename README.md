@@ -93,8 +93,12 @@ dune exec ocaml-tla -- check examples/bank.ml --invariant Bank_policy.non_negati
 | Module | `--module A.B`, else the one marked `module[@tla.model]`, else the file |
 | State | `type t`, or a type marked `type[@tla.state]` |
 | Start | `init`, or a value marked `let[@tla.init]` |
-| Actions | every exported `t -> ... -> t`; `let[@tla.action]` insists on it, `let[@tla.ignore]` opts out |
+| Actions | every exported `t -> ... -> t`, also when it returns the state in a tuple, an `option` or a `result`; `let[@tla.action]` insists on it, `let[@tla.ignore]` opts out |
 | Properties | `let[@tla.invariant]` predicates, `--invariant Unit.value`, and `assert` in reachable code |
+
+An action may return `t * reply`, `t option`, `(t, error) result` or a mix of them. The
+model follows the state and drops the rest; `None` and `Error` leave the state as it
+was.
 
 Parameters are tried with all their values. One that is or contains an `int` or a
 `string`, such as `int option`, needs a list of values to use:
@@ -157,7 +161,7 @@ With `(lang dune 3.21)`, this fails `dune runtest` when a property breaks:
 
 ## Supported OCaml
 
-Supported: `unit`, `bool`, `int`, `float`, `string`, `option`, `list`, tuples, immutable
+Supported: `unit`, `bool`, `int`, `float`, `string`, `option`, `result`, `list`, tuples, immutable
 records, variants with or without data, including inline records and instances of
 parameterized types; `let`, local functions, `if`, exhaustive `match` with nested
 patterns, `|`, `as` and `when`, record updates, direct calls between modules,
@@ -167,7 +171,10 @@ labeled arguments; `+`, `-`, `min`, `max`, comparisons, `=`, `<>`, `not`, `&&`,
 - `List`: `append`, `assoc_opt`, `concat_map`, `cons`, `exists`, `filter`,
   `filter_map`, `find_opt`, `fold_left`, `fold_right`, `for_all`, `is_empty`,
   `length`, `map`, `mem`, `mem_assoc`, `remove_assoc`, `rev`
-- `Option`: `bind`, `fold`, `is_none`, `is_some`, `map`, `some`, `to_list`, `value`
+- `Option`: `bind`, `fold`, `is_none`, `is_some`, `map`, `some`, `to_list`,
+  `to_result`, `value`
+- `Result`: `bind`, `error`, `fold`, `is_error`, `is_ok`, `map`, `map_error`, `ok`,
+  `to_option`, `value`
 
 Floats can be computed, stored and passed on, but their value is not known to the
 model, so code that compares or rounds them is refused. A type can be treated the same
@@ -200,7 +207,7 @@ range ends the check as inconclusive. Deadlock is not reported.
 | `missing_domain` | list the integers or strings with `[@@tla.domain]` or `--domain` |
 | `no_properties` | mark a predicate or pass `--invariant` |
 | `ambiguous_action` | the function returns the state but does not take it first: add a wrapper, or mark it `[@tla.ignore]` |
-| `export_not_checked` | for example `t -> t option`: add a wrapper that returns just `t` |
+| `export_not_checked` | for example `t -> t list` or `t -> t * t`: add a wrapper that returns just `t` |
 | `unsafe_initialization` | the module runs code at startup that cannot be shown harmless; move the pure part to its own module |
 | `stale_artifact`, `inconsistent_artifacts` | recompile, or pass the `.ml` file |
 | `dune_locked` | stop `dune build --watch` |

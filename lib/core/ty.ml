@@ -9,6 +9,7 @@ type t =
   | Variant of variant
   | Sum of sum
   | Option of t
+  | Result of { ok : t; error : t }
   | Record of record
   | Tuple of t list
 
@@ -39,10 +40,11 @@ let rec equal a b =
   | Variant a, Variant b -> String.equal a.variant_key b.variant_key
   | Sum a, Sum b -> String.equal a.sum_key b.sum_key
   | Option a, Option b -> equal a b
+  | Result a, Result b -> equal a.ok b.ok && equal a.error b.error
   | Record a, Record b -> String.equal a.record_key b.record_key
   | Tuple a, Tuple b -> List.equal equal a b
   | ( ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _
-      | Sum _ | Option _ | Record _ | Tuple _ ),
+      | Sum _ | Option _ | Result _ | Record _ | Tuple _ ),
       _ ) ->
       false
 
@@ -57,6 +59,7 @@ let rec key = function
   | Sum { sum_key; _ } -> sum_key
   | Record { record_key; _ } -> record_key
   | Option ty -> "option(" ^ key ty ^ ")"
+  | Result { ok; error } -> Printf.sprintf "result(%s,%s)" (key ok) (key error)
   | List ty -> "list(" ^ key ty ^ ")"
   | Tuple types -> "(" ^ String.concat "," (List.map key types) ^ ")"
 
@@ -66,6 +69,14 @@ let option_cases ty =
   [
     { case_name = "None"; payload = [] };
     { case_name = "Some"; payload = [ ty ] };
+  ]
+
+let result_name = "result"
+
+let result_cases ~ok ~error =
+  [
+    { case_name = "Ok"; payload = [ ok ] };
+    { case_name = "Error"; payload = [ error ] };
   ]
 
 let rec to_string = function
@@ -79,13 +90,15 @@ let rec to_string = function
   | Sum { sum_name; _ } -> sum_name
   | Record { record_name; _ } -> record_name
   | Option ty -> component ty ^ " option"
+  | Result { ok; error } ->
+      Printf.sprintf "(%s, %s) result" (to_string ok) (to_string error)
   | List ty -> component ty ^ " list"
   | Tuple types -> String.concat " * " (List.map component types)
 
 and component = function
   | Tuple _ as ty -> "(" ^ to_string ty ^ ")"
   | ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _ | Sum _
-    | Option _ | Record _ ) as ty ->
+    | Option _ | Result _ | Record _ ) as ty ->
       to_string ty
 
 let sources ty =
@@ -96,6 +109,7 @@ let sources ty =
     | Float | Opaque _ -> [ Hidden ]
     | List ty -> Lists :: visit ty
     | Option ty -> visit ty
+    | Result { ok; error } -> visit ok @ visit error
     | Tuple types -> List.concat_map visit types
     | Record { fields; _ } -> List.concat_map (fun (_, ty) -> visit ty) fields
     | Sum { cases = first, rest; _ } ->
@@ -117,6 +131,7 @@ let rec size ~count = function
   | Variant { constructors = _, rest; _ } -> 1 + List.length rest
   | Sum { cases = first, rest; _ } -> total ~count (first :: rest)
   | Option ty -> total ~count (option_cases ty)
+  | Result { ok; error } -> total ~count (result_cases ~ok ~error)
   | Record { fields; _ } -> product ~count (List.map snd fields)
   | Tuple types -> product ~count types
 
@@ -143,6 +158,7 @@ let rec enumerate ~values = function
   | Sum { sum_name; cases = first, rest; _ } ->
       tagged ~values sum_name (first :: rest)
   | Option ty -> tagged ~values option_name (option_cases ty)
+  | Result { ok; error } -> tagged ~values result_name (result_cases ~ok ~error)
   | Record { fields; _ } ->
       List.map
         (fun values -> Value.Record (List.combine (List.map fst fields) values))
@@ -171,6 +187,7 @@ let rec hidden_part ty =
   | Unit | Bool | Int | String | Variant _ -> None
   | Float | Opaque _ -> Some (to_string ty)
   | List ty | Option ty -> hidden_part ty
+  | Result { ok; error } -> List.find_map hidden_part [ ok; error ]
   | Tuple types -> List.find_map hidden_part types
   | Record { fields; _ } -> List.find_map (fun (_, ty) -> hidden_part ty) fields
   | Sum { cases = first, rest; _ } ->

@@ -253,6 +253,41 @@ let backoff =
             (option hidden s.last));
     }
 
+let till =
+  let open Semantics.Till in
+  let coins = [ (Small, "Small"); (Big, "Big") ] in
+  let each name act =
+    List.map
+      (fun (coin, shown) -> (name ^ " " ^ shown, fun s -> act s coin))
+      coins
+  in
+  let refusal = function
+    | Shut -> "Shut"
+    | Short n -> Printf.sprintf "Short %d" n
+  in
+  semantics "Till"
+    {
+      Native.init;
+      actions =
+        each "add" (fun s coin -> Option.value ~default:s (add s coin))
+        @ each "take" (fun s coin ->
+            Result.fold ~ok:fst ~error:(fun _ -> s) (take s coin))
+        @ each "remember" (fun s coin -> snd (remember s coin))
+        @ [
+            ("toggle", fun s -> fst (toggle s));
+            ("settle", fun s -> Option.value ~default:s (Option.join (settle s)));
+            ("audit", fun s -> fst (audit s));
+          ];
+      properties = [ (property "Till.paid", paid) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ cash = %d; shut = %b; last = %s }" s.cash s.shut
+            (match s.last with
+            | Ok n -> Printf.sprintf "Ok %d" n
+            | Error (Shut as r) -> "Error " ^ refusal r
+            | Error (Short _ as r) -> Printf.sprintf "Error (%s)" (refusal r)));
+    }
+
 let products =
   let open Semantics.Products in
   let color = function Red -> "Red" | Green -> "Green" in
@@ -459,6 +494,7 @@ let all =
     library;
     queue;
     backoff;
+    till;
     semantics "Overflowing"
       Semantics.Overflowing.
         {

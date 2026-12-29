@@ -346,6 +346,7 @@ and member_type module_ name =
            owner),
           "t" ) ->
           Predefined (String.lowercase_ascii owner)
+      | "Stdlib", "result" | "Result", "t" -> Predefined "result"
       | _ ->
           Unknown_type (parent ^ "." ^ name ^ " is outside the supported subset")
       )

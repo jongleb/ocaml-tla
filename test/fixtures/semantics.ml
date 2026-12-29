@@ -326,3 +326,37 @@ module Backoff = struct
   let strict s = { s with last = Some (float_of_int (assert (List.length s.plans < 3); 1)) }
   let[@tla.invariant] short s = List.length s.plans < 3 || Option.is_none s.last
 end
+
+module Till = struct
+  type coin = Small | Big
+  type refusal = Short of int | Shut
+  type t = { cash : int; shut : bool; last : (int, refusal) result }
+  type toggled = t * bool
+
+  let init = { cash = 0; shut = false; last = Ok 0 }
+  let worth = function Small -> 1 | Big -> 2
+  let add s coin = if s.shut || s.cash > 2 then None else Some { s with cash = s.cash + worth coin }
+
+  let take s coin =
+    match s with
+    | { shut = true; _ } -> Error Shut
+    | { cash; _ } when cash < worth coin -> Error (Short (worth coin - cash))
+    | { cash; _ } -> Ok ({ s with cash = cash - worth coin }, worth coin)
+
+  let toggle s : toggled = ({ s with shut = not s.shut }, s.shut)
+
+  let remember s coin =
+    let left = Result.map (fun (after, _) -> after.cash) (take s coin) in
+    (left, { s with last = left })
+
+  let settle s =
+    let checked = Result.bind s.last (fun n -> if n = 1 then Error (Short 0) else Result.ok (n + 1)) in
+    let known = Result.map_error (function Shut -> Short 1 | Short n -> Short n) checked in
+    if Result.is_ok known && Option.is_some (Result.to_option s.last) then
+      Some (Some { s with last = Option.to_result ~none:Shut (Some (min 2 (Result.value known ~default:0))) })
+    else if Result.is_error s.last then None
+    else Some (if Result.fold ~ok:(fun n -> n > 0) ~error:(fun _ -> false) s.last then Some { s with last = Result.error Shut } else None)
+
+  let audit s = (s, assert (s.cash < 4))
+  let[@tla.invariant] paid s = s.last <> Error (Short 2) || s.cash < 3
+end

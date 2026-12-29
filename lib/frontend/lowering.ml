@@ -216,6 +216,8 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
       tagged sum_name cstr_name patterns
   | None, Tpat_construct (_, { cstr_name; _ }, patterns, None), Option _ ->
       tagged Ty.option_name cstr_name patterns
+  | None, Tpat_construct (_, { cstr_name; _ }, patterns, None), Result _ ->
+      tagged Ty.result_name cstr_name patterns
   | None, Tpat_construct (_, _, [], None), List _ -> (env, Empty_list)
   | None, Tpat_construct (_, _, [ head; tail ], None), List _ ->
       let env, head = pattern t env head in
@@ -393,6 +395,7 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
           build (Constant (Constructor { type_name = variant_name; name }))
       | Sum { sum_name; _ } -> construct sum_name
       | Option _ -> construct Ty.option_name
+      | Result _ -> construct Ty.result_name
       | List _ -> (
           match List.map descend arguments with
           | [] -> build (Constant (List []))
@@ -767,6 +770,32 @@ and standard t env location ty name arguments : Expr.t =
              };
            ] ))
   in
+  let on_result (result : Expr.t) ~ok ~error =
+    match result.ty with
+    | Result types ->
+        let case name ty body : Expr.case =
+          let binder = fresh t "content" in
+          {
+            pattern =
+              Tagged
+                {
+                  type_name = Ty.result_name;
+                  name;
+                  arguments = [ Bind binder ];
+                };
+            guard = None;
+            body = body (variable binder ty);
+          }
+        in
+        let ok = case "Ok" types.ok ok in
+        let error = case "Error" types.error error in
+        make ok.body.ty (Match (result, [ ok; error ]))
+    | _ -> unsupported "this result is not supported"
+  in
+  let outcome name content =
+    build
+      (Construct { type_name = Ty.result_name; name; arguments = [ content ] })
+  in
   let fold list initial step =
     let accumulator = fresh t "reached" and item = fresh t "item" in
     let ty = initial.Expr.ty in
@@ -962,6 +991,49 @@ and standard t env location ty name arguments : Expr.t =
             | _ -> unsupported "this call is not supported"))
   | "Option.to_list", [ option ] ->
       on_option (value option) ~none:(empty ty) ~some:single
+  | "Option.to_result", [ missing; option ] ->
+      several [ missing; option ] (function
+        | [ missing; option ] ->
+            on_option option ~none:(outcome "Error" missing)
+              ~some:(outcome "Ok")
+        | _ -> unsupported "this call is not supported")
+  | "Result.ok", [ a ] -> outcome "Ok" (value a)
+  | "Result.error", [ a ] -> outcome "Error" (value a)
+  | "Result.is_ok", [ result ] ->
+      on_result (value result)
+        ~ok:(fun _ -> truth true)
+        ~error:(fun _ -> truth false)
+  | "Result.is_error", [ result ] ->
+      on_result (value result)
+        ~ok:(fun _ -> truth false)
+        ~error:(fun _ -> truth true)
+  | "Result.to_option", [ result ] ->
+      on_result (value result) ~ok:some ~error:(fun _ -> none ty)
+  | "Result.value", [ result; default ] ->
+      several [ result; default ] (function
+        | [ result; default ] ->
+            on_result result ~ok:Fun.id ~error:(fun _ -> default)
+        | _ -> unsupported "this call is not supported")
+  | "Result.map", [ f; result ] ->
+      using (result_of f) f (fun f ->
+          on_result (value result)
+            ~ok:(fun content -> outcome "Ok" (f [ content ]))
+            ~error:(outcome "Error"))
+  | "Result.map_error", [ f; result ] ->
+      using (result_of f) f (fun f ->
+          on_result (value result) ~ok:(outcome "Ok") ~error:(fun content ->
+              outcome "Error" (f [ content ])))
+  | "Result.bind", [ result; f ] ->
+      using ty f (fun f ->
+          on_result (value result)
+            ~ok:(fun content -> f [ content ])
+            ~error:(outcome "Error"))
+  | "Result.fold", [ ok; error; result ] ->
+      using ty ok (fun ok ->
+          using ty error (fun error ->
+              on_result (value result)
+                ~ok:(fun content -> ok [ content ])
+                ~error:(fun content -> error [ content ])))
   | ( ( "+." | "-." | "*." | "/." | "**" | "~-." | "~+." | "float_of_int"
       | "float" | "sqrt" | "exp" | "log" | "floor" | "ceil" | "abs_float"
       | "Float.of_int" | "Float.add" | "Float.sub" | "Float.mul" | "Float.div"
@@ -1112,5 +1184,89 @@ let entry t (binding : Program.binding) (used_at : Type_lowering.t) =
   | Unresolved reason ->
       Reject.fail ~location "unresolved_value"
         (binding.qualified ^ ": " ^ reason)
+
+let transition t (binding : Program.binding) used_at (successor : Successor.t) =
+  let called = entry t binding used_at in
+  let id = called ^ "#next" in
+  let span = Reject.span binding.definition.vb_loc in
+  let make ty desc : Expr.t = { desc; ty; span } in
+  let typed name type_ =
+    let ty =
+      lower_type
+        (empty type_.Type_lowering.scope [ binding.qualified ])
+        binding.definition.vb_loc type_.expression
+    in
+    let binder = fresh t name in
+    (binder, make ty (Variable binder))
+  in
+  let define () =
+    let ({ arguments; result } : Type_lowering.arrows) =
+      Type_lowering.arrows used_at
+    in
+    let params, values =
+      List.split (List.map (fun (_, ty) -> typed "argument" ty) arguments)
+    in
+    let kept = List.hd values in
+    let returned, reached = typed "returned" result in
+    let rec next (reached : Expr.t) (successor : Successor.t) =
+      let unless_failed ~type_name ~name ~failure ty holds =
+        let binder = fresh t "content" in
+        let case pattern body : Expr.case = { pattern; guard = None; body } in
+        make kept.ty
+          (Match
+             ( reached,
+               [
+                 case
+                   (Tagged { type_name; name; arguments = [ Bind binder ] })
+                   (next (make ty (Variable binder)) holds);
+                 case
+                   (Tagged
+                      {
+                        type_name;
+                        name = failure.Ty.case_name;
+                        arguments =
+                          List.map (fun _ -> Expr.Wildcard) failure.payload;
+                      })
+                   kept;
+               ] ))
+      in
+      match (successor, reached.ty) with
+      | Whole, _ -> reached
+      | Component { position; holds }, Tuple types ->
+          let binder = fresh t "component" in
+          let pattern index _ =
+            if index = position then Expr.Bind binder else Wildcard
+          in
+          make kept.ty
+            (Let
+               ( [ (Components (List.mapi pattern types), reached) ],
+                 next (make (List.nth types position) (Variable binder)) holds
+               ))
+      | Some_of holds, Option ty ->
+          unless_failed ~type_name:Ty.option_name ~name:"Some"
+            ~failure:{ case_name = "None"; payload = [] }
+            ty holds
+      | Ok_of holds, Result { ok; error } ->
+          unless_failed ~type_name:Ty.result_name ~name:"Ok"
+            ~failure:{ case_name = "Error"; payload = [ error ] }
+            ok holds
+      | (Component _ | Some_of _ | Ok_of _), _ ->
+          Reject.fail ~location:binding.definition.vb_loc "unsupported_type"
+            (binding.qualified ^ " does not return the state")
+    in
+    let body =
+      make kept.ty
+        (Let
+           ( [ (Bind returned, make reached.ty (Call (called, values))) ],
+             next reached successor ))
+    in
+    t.functions <- { id; params; body; span } :: t.functions;
+    Hashtbl.replace t.known id id;
+    id
+  in
+  match successor with
+  | Whole -> called
+  | Component _ | Some_of _ | Ok_of _ ->
+      if Hashtbl.mem t.known id then id else define ()
 
 let expression t scope owner source = lower t (empty scope [ owner ]) source

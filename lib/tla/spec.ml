@@ -104,7 +104,7 @@ let of_model (model : Model.t) =
     match expr.ty with
     | Record record -> field_name record name
     | Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _ | Sum _
-    | Option _ | Tuple _ ->
+    | Option _ | Result _ | Tuple _ ->
         Names.sanitize name
   in
   let conjunction a b = Infix ("/\\", a, b) in
@@ -579,6 +579,8 @@ let of_model (model : Model.t) =
       | Sum { sum_name; cases = first, rest; _ } ->
           tagged sum_name (first :: rest)
       | Option ty -> tagged Ty.option_name (Ty.option_cases ty)
+      | Result { ok; error } ->
+          tagged Ty.result_name (Ty.result_cases ~ok ~error)
       | List ty -> `Assoc [ ("kind", text "list"); ("items", type_map ty) ]
       | Opaque { opaque_name; _ } ->
           `Assoc [ ("kind", text "opaque"); ("name", text opaque_name) ]

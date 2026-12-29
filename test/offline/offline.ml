@@ -167,8 +167,35 @@ let discovery =
           let[@tla.ignore] add (k : int) (s : t) : t = let _ = k in s")
       [ "excluded   add: ignored" ];
     accepts "states inside other types are reported"
-      (around "let keep s = { n = s.n }\nlet pop s = (s, s.n)")
-      [ "[export_not_checked]"; "pop" ];
+      (around "let keep s = { n = s.n }\nlet all s = [ s ]")
+      [ "[export_not_checked]"; "all" ];
+    accepts "two returned states are ambiguous"
+      (around "let keep s = { n = s.n }\nlet split s = (s, { n = s.n })")
+      [ "[export_not_checked]"; "split" ];
+    accepts "a state inside an error is not dropped"
+      (around
+         "let keep s = { n = s.n }\n\
+          let undo (s : t) : (t, t * string) result = Error (s, \"no\")\n\
+          let past (s : t) = (s, [ s ])")
+      [ "undo is not an action"; "past is not an action" ];
+    accepts "a state returned with a function is left out"
+      (around "let keep s = { n = s.n }\nlet both s = (s, fun n -> n + s.n)")
+      [ "[export_not_checked]"; "both"; "unsupported" ];
+    accepts ~command:[ "inspect"; "m.cmt" ]
+      "states in tuples, options and results"
+      (around
+         "let pop s = (s.n, s)\n\
+          let push s = if s.n > 1 then None else Some { n = s.n + 1 }\n\
+          let pull s = if s.n = 0 then Error `Empty else Ok s\n\
+          let peek s = Some s.n\n\
+          let undo (s : t) : (t * int, string) result = Error \"no\"")
+      [
+        "action     pop";
+        "action     push";
+        "action     undo";
+        "excluded   peek: a query";
+        "excluded   pull";
+      ];
     rejects "labeled state parameter"
       (around "let keep ~s = { n = s.n }")
       [ "[unsupported_parameter]"; "wrapper" ];

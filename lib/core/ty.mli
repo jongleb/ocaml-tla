@@ -9,6 +9,7 @@ type t =
   | Variant of variant  (** Every constructor is constant. *)
   | Sum of sum
   | Option of t
+  | Result of { ok : t; error : t }
   | Record of record
   | Tuple of t list
 
@@ -47,6 +48,8 @@ val equal : t -> t -> bool
 val key : t -> string
 val option_name : string
 val option_cases : t -> case list
+val result_name : string
+val result_cases : ok:t -> error:t -> case list
 val to_string : t -> string
 val multiply : int -> int -> int
 

@@ -1,6 +1,11 @@
 (** How one exported value takes part in the model. *)
 type t =
-  | Transition of Program.binding * Type_lowering.t * Type_lowering.arrows
+  | Transition of {
+      binding : Program.binding;
+      used_at : Type_lowering.t;
+      arrows : Type_lowering.arrows;
+      successor : Successor.t;
+    }
   | Not_a_transition of string
   | Overlooked of string  (** Leaves out behavior the user may expect. *)
   | Suspicious of string  (** Not a transition, but looks close to one. *)
@@ -35,9 +40,11 @@ let classify (state : State.t) (role : Annotation.role) (target : Program.value)
   let takes_state =
     List.exists (fun (_, argument) -> compare argument = Same) arguments
   in
-  let transition arrows =
+  let transition successor =
     match target with
-    | Binding binding -> Transition (binding, used_at, arrows)
+    | Binding binding ->
+        Transition
+          { binding; used_at; arrows = { arguments; result }; successor }
     | Standard name -> Suspicious ("it is the primitive Stdlib." ^ name)
     | Unresolved reason -> Suspicious reason
   in
@@ -54,16 +61,29 @@ let classify (state : State.t) (role : Annotation.role) (target : Program.value)
   | _, _, `Polymorphic ->
       Overlooked "polymorphic; annotate its types to make it an action"
   | _ -> (
-      match (from_state, compare result) with
-      | Same, Same -> transition { arguments; result }
-      | Other, Same when takes_state ->
+      match (from_state, Successor.find state result) with
+      | Same, Some Whole -> transition Whole
+      | Same, Some successor ->
+          Result.fold
+            ~ok:(fun _ -> transition successor)
+            ~error:(fun reason ->
+              Overlooked
+                (Printf.sprintf
+                   "returns the state with something unsupported (%s); add a \
+                    wrapper returning just the state to check it"
+                   reason))
+            (Type_lowering.lower [] result)
+      | Other, Some Whole when takes_state ->
           Suspicious
             "it returns the state but does not take it first; add a wrapper or \
              mark it [@tla.ignore]"
-      | Other, Same -> Not_a_transition "creates a state without taking one"
-      | (Same | Other), Other when takes_state && mentions_state ->
+      | Other, Some Whole ->
+          Not_a_transition "creates a state without taking one"
+      | (Same | Other), (None | Some _) when takes_state && mentions_state ->
           Overlooked
             "returns the state inside another type; add a wrapper returning \
              just the state to check it"
-      | (Same | Other), Other when takes_state -> Not_a_transition "a query"
-      | (Same | Other), Other -> Not_a_transition "does not use the state")
+      | (Same | Other), (None | Some _) when takes_state ->
+          Not_a_transition "a query"
+      | (Same | Other), (None | Some _) ->
+          Not_a_transition "does not use the state")

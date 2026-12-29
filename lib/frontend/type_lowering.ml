@@ -97,6 +97,7 @@ let lowering =
     | Predefined "float", [] -> Ok Float
     | Predefined "option", [ ty ] -> Ok (Option ty)
     | Predefined "list", [ ty ] -> Ok (List ty)
+    | Predefined "result", [ ok; error ] -> Ok (Result { ok; error })
     | Predefined name, _ -> Error (name ^ " is outside the supported subset")
     | Unknown_type reason, _ -> Error reason
     | Declared declared, _ -> declaration visiting declared arguments
@@ -295,7 +296,7 @@ let compare_state ~state ~identity t =
     match (state : Ty.t) with
     | Variant _ | Sum _ | Record _ -> true
     | Unit | Bool | Int | String | Float | Opaque _ | List _ | Option _
-    | Tuple _ -> (
+    | Result _ | Tuple _ -> (
         match Types.get_desc t.expression with
         | Tconstr (path, _, _) ->
             Option.equal String.equal identity
@@ -305,6 +306,12 @@ let compare_state ~state ~identity t =
   match lower [] t with
   | Ok ty when Ty.equal ty state && same_identity () -> Same
   | Ok _ | Error _ -> Other
+
+type carried =
+  | Nothing
+  | Product of t list
+  | Maybe of t
+  | Either of { ok : t; error : t }
 
 let children t =
   let within expression = { t with expression } in
@@ -322,6 +329,31 @@ let rec state_occurrences ~state ~identity t =
   match compare_state ~state ~identity t with
   | Same -> [ t ]
   | Other -> List.concat_map (state_occurrences ~state ~identity) (children t)
+
+let rec carried t =
+  match Types.get_desc t.expression with
+  | Ttuple _ -> Product (children t)
+  | Tpoly (expression, []) -> carried { t with expression }
+  | Tconstr (path, _, _) -> (
+      match (Program.type_ t.scope path, children t) with
+      | Predefined "option", [ present ] -> Maybe present
+      | Predefined "result", [ ok; error ] -> Either { ok; error }
+      | ( Declared
+            {
+              declaration =
+                {
+                  type_kind = Type_abstract _;
+                  type_manifest = Some expression;
+                  type_private = Public;
+                  _;
+                };
+              declared_in = scope;
+              _;
+            },
+          [] ) ->
+          carried { scope; expression }
+      | (Declared _ | Hidden _ | Predefined _ | Unknown_type _), _ -> Nothing)
+  | _ -> Nothing
 
 let rec variables t =
   match Types.get_desc t.expression with

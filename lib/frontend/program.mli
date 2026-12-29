@@ -49,6 +49,7 @@ val opaque_met : world -> string list
 val index : world -> Compiled_unit.t -> t
 val unit_of : t -> Compiled_unit.t
 val inside : t -> scope
+val opaque_declared : scope -> string list
 val scope_unit : scope -> Compiled_unit.t
 val unit_view : t -> view
 val submodule : view -> string -> view option

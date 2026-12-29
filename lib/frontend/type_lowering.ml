@@ -13,6 +13,58 @@ let of_binding (binding : Program.binding) =
     expression = binding.definition.vb_pat.pat_type;
   }
 
+type row = {
+  tags : (string * (Types.type_expr list, string) result) list;
+  extent : extent;
+}
+(** A polymorphic variant type, with a payload or the reason for having none. *)
+
+and extent =
+  | Exactly
+  | At_most of int  (** Some of these tags; the row variable. *)
+  | At_least of int  (** Maybe more tags; the row variable. *)
+  | Unusable of string
+
+let row_of (expression : Types.type_expr) (description : Types.row_desc) =
+  let recursive () =
+    let start = Types.get_id expression in
+    let rec visit seen inner =
+      let id = Types.get_id inner in
+      if List.mem id seen then seen
+      else
+        let reached = ref (id :: seen) in
+        Btype.iter_type_expr (fun next -> reached := visit !reached next) inner;
+        !reached
+    in
+    let reached = ref [] in
+    Btype.iter_type_expr (fun next -> reached := visit !reached next) expression;
+    List.mem start !reached
+  in
+  let tag (name, field) =
+    match Types.row_field_repr field with
+    | Rabsent -> None
+    | Rpresent payload -> Some (name, Ok (Option.to_list payload))
+    | Reither (true, [], _) -> Some (name, Ok [])
+    | Reither (false, [ payload ], _) -> Some (name, Ok [ payload ])
+    | Reither _ -> Some (name, Error ("`" ^ name ^ " has several types"))
+  in
+  if recursive () then
+    { tags = []; extent = Unusable "a recursive polymorphic variant" }
+  else
+    let more = Types.row_more description in
+    {
+      tags =
+        List.sort
+          (fun (a, _) (b, _) -> String.compare a b)
+          (List.filter_map tag (Types.row_fields description));
+      extent =
+        (match (Types.get_desc more, Types.row_closed description) with
+        | (Tvar _ | Tunivar _), true -> At_most (Types.get_id more)
+        | (Tvar _ | Tunivar _), false -> At_least (Types.get_id more)
+        | Tconstr _, _ -> Unusable "a private polymorphic variant"
+        | _ -> Exactly);
+    }
+
 let lowering =
   let ( let* ) = Result.bind in
   let rec all lowered = function
@@ -87,6 +139,25 @@ let lowering =
         let* arguments = several arguments in
         resolved visiting arguments (Program.type_ t.scope path)
     | Tarrow _ -> Error "a function used as data"
+    | Tvariant description -> (
+        let { tags; extent } = row_of t.expression description in
+        let known id = List.assoc_opt id instance in
+        let case (name, payload) () =
+          let* payload = payload in
+          let* payload = several payload in
+          Ok (Ty.row_case name payload)
+        in
+        let listed () =
+          let* cases = all [] (List.map case tags) in
+          match cases with
+          | [] -> Error (print t ^ " has no known values")
+          | first :: rest -> Ok (Ty.Row (first, rest))
+        in
+        match extent with
+        | Unusable reason -> Error reason
+        | Exactly -> listed ()
+        | At_most id | At_least id ->
+            Option.fold ~none:listed ~some:(fun ty () -> Ok ty) (known id) ())
     | _ -> Error (print t ^ " is outside the supported subset")
   and resolved visiting arguments (target : Program.type_target) =
     match (target, arguments) with
@@ -286,26 +357,64 @@ let instantiate ~scheme:schemes ~outer instance =
             inside ()
         | _ -> bound)
     | Tpoly (scheme, []), _ -> visit bound scheme instance from
+    | Tvariant described, target -> (
+        let { tags; extent } = row_of scheme described in
+        let bound =
+          match (extent, lower outer { from with expression = instance }) with
+          | (At_most id | At_least id), Ok (Row _ as ty)
+            when not (List.mem_assoc id bound) ->
+              (id, ty) :: bound
+          | _ -> bound
+        in
+        match target with
+        | Tvariant described ->
+            let given = (row_of instance described).tags in
+            List.fold_left
+              (fun bound (name, payload) ->
+                match (payload, List.assoc_opt name given) with
+                | Ok [ scheme ], Some (Ok [ instance ]) ->
+                    visit bound scheme instance from
+                | _ -> bound)
+              bound tags
+        | _ -> bound)
     | _, Tpoly (instance, []) -> visit bound scheme instance from
     | _ -> bound
   in
   visit [] schemes.expression instance.expression instance
+
+let denotes ~(state : Ty.t) t =
+  let extent =
+    match Types.get_desc t.expression with
+    | Tvariant description -> (row_of t.expression description).extent
+    | _ -> Exactly
+  in
+  match (lower [] t, state, extent) with
+  | Ok ty, _, _ when Ty.equal ty state -> Same
+  | Ok (Row (first, rest)), Row (one, others), At_least _
+    when List.for_all
+           (fun case ->
+             List.exists
+               (fun other -> Ty.equal (Row (case, [])) (Row (other, [])))
+               (one :: others))
+           (first :: rest) ->
+      Same
+  | (Ok _ | Error _), _, _ -> Other
 
 let compare_state ~state ~identity t =
   let same_identity () =
     match (state : Ty.t) with
     | Variant _ | Sum _ | Record _ -> true
     | Unit | Bool | Int | String | Float | Opaque _ | List _ | Option _
-    | Result _ | Tuple _ -> (
+    | Result _ | Row _ | Tuple _ -> (
         match Types.get_desc t.expression with
         | Tconstr (path, _, _) ->
             Option.equal String.equal identity
               (Program.hidden_identity t.scope path)
         | _ -> Option.is_none identity)
   in
-  match lower [] t with
-  | Ok ty when Ty.equal ty state && same_identity () -> Same
-  | Ok _ | Error _ -> Other
+  match denotes ~state t with
+  | Same when same_identity () -> Same
+  | Same | Other -> Other
 
 type carried =
   | Nothing
@@ -322,6 +431,11 @@ let children t =
         ~some:(fun tuple -> List.map within (Compat.components tuple))
         (Compat.tuple_type t.expression)
   | Tconstr (_, types, _) -> List.map within types
+  | Tvariant description ->
+      List.concat_map
+        (fun (_, payload) ->
+          Result.fold ~ok:(List.map within) ~error:(fun _ -> []) payload)
+        (row_of t.expression description).tags
   | Tpoly (body, _) -> [ within body ]
   | _ -> []
 
@@ -355,10 +469,18 @@ let rec carried t =
       | (Declared _ | Hidden _ | Predefined _ | Unknown_type _), _ -> Nothing)
   | _ -> Nothing
 
-let rec variables t =
-  match Types.get_desc t.expression with
-  | Tvar _ | Tunivar _ -> `Polymorphic
+let rec variables ~rows t =
+  match (Types.get_desc t.expression, rows) with
+  | (Tvar _ | Tunivar _), _ -> `Polymorphic
+  | Tvariant description, `Exact
+    when match (row_of t.expression description).extent with
+         | At_least _ -> true
+         | Exactly | At_most _ | Unusable _ -> false ->
+      `Polymorphic
   | _ ->
-      if List.exists (fun child -> variables child = `Polymorphic) (children t)
+      if
+        List.exists
+          (fun child -> variables ~rows child = `Polymorphic)
+          (children t)
       then `Polymorphic
       else `Monomorphic

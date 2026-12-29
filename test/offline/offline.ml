@@ -178,6 +178,43 @@ let discovery =
           let undo (s : t) : (t, t * string) result = Error (s, \"no\")\n\
           let past (s : t) = (s, [ s ])")
       [ "undo is not an action"; "past is not an action" ];
+    accepts "an open parameter is not enumerated"
+      (around
+         "let keep s = { n = s.n }\n\
+          let mark (s : t) = function `Up -> { n = s.n } | _ -> s")
+      [ "mark is not an action"; "polymorphic" ];
+    accepts ~command:[ "inspect"; "m.cmt" ] "closed tags are all tried"
+      (around
+         "let mark (s : t) = function `Up -> { n = s.n } | `Down _on -> if _on \
+          then s else s")
+      [ "`Up"; "`Down false"; "`Down true" ];
+    accepts "a state inside a tag of an error is not dropped"
+      (around
+         "let keep s = { n = s.n }\n\
+          let undo (s : t) = if s.n = 0 then Ok s else Error (`Back s)")
+      [ "undo is not an action" ];
+    rejects "a recursive polymorphic variant"
+      "type t = { n : ([ `End | `More of 'a ] as 'a) }\n\
+       let init = { n = `End }\n\
+       let[@tla.invariant] ok s = s.n = `End"
+      [ "recursive polymorphic variant" ];
+    rejects "a function that calls itself with a function"
+      (around
+         "let rec again f n = if n > 3 then f n else again (fun n -> f (n + \
+          1)) n\n\
+          let keep s = { n = again (fun n -> n) s.n }")
+      [ "[recursion]"; "again" ];
+    rejects "a computed function as an argument"
+      (around
+         "let add a b = a + b\n\
+          let twice f x = f (f x)\n\
+          let keep s = { n = twice (add s.n) 1 }")
+      [ "[unsupported_call]"; "computed function" ];
+    rejects "a float behind an open tag cannot be compared"
+      (around
+         "let same a b = match a with `None -> true | _ -> a = b\n\
+          let keep s = if same (`Some 1.5) (`Some 2.5) then s else { n = s.n }")
+      [ "float" ];
     accepts "a state returned with a function is left out"
       (around "let keep s = { n = s.n }\nlet both s = (s, fun n -> n + s.n)")
       [ "[export_not_checked]"; "both"; "unsupported" ];
@@ -194,7 +231,7 @@ let discovery =
         "action     push";
         "action     undo";
         "excluded   peek: a query";
-        "excluded   pull";
+        "action     pull";
       ];
     rejects "labeled state parameter"
       (around "let keep ~s = { n = s.n }")
@@ -306,8 +343,8 @@ let unsupported =
       "let keep s = { n = List.nth [ s.n ] 0 }";
     case "optional arguments" "optional"
       "let f ?(by = 1) n = n + by\nlet keep s = { n = f s.n }";
-    case "functions given to functions" "[unsupported_"
-      "let twice f n = f (f n)\nlet keep s = { n = twice (fun n -> n) s.n }";
+    case "functions in data" "[unsupported_"
+      "let both = ((fun n -> n), 1)\nlet keep s = { n = fst both s.n }";
     case "ordering on variants" "ordering is supported on int only"
       "let keep s = if true < false then s else { n = s.n }";
     case "partial application" "[unsupported_"
@@ -486,7 +523,7 @@ let unsupported =
             Suite.contains result.stdout ~part:"[assertions_disabled]"));
   ]
 
-let labeled_tuples =
+let since_5_4 =
   if Sys.ocaml_version < "5.4" then []
   else
     [
@@ -495,6 +532,12 @@ let labeled_tuples =
          let init = (~x:1, ~y:2)\n\
          let flip ((~x, ~y) : t) : t = (~x:y, ~y:x)"
         [ "[unsupported_state]"; "labeled tuple" ];
+      accepts "the standard binding operators"
+        (around
+           "let keep s = let open Result.Syntax in\n\
+            let* n = if s.n > 2 then Error `Full else Ok s.n in\n\
+            let+ a = Ok (n + 1) and+ _ = Ok true in { n = a }")
+        [ "action     keep" ];
       rejects "labeled tuples inside an action"
         (around "let keep s = let ~a, ~b = (~a:s.n, ~b:1) in { n = a - b }")
         [ "labeled tuple" ];
@@ -1041,5 +1084,5 @@ let backend =
 let () =
   Suite.run ~jobs:6
     (List.map lowered Subjects.all
-    @ domains @ discovery @ unsupported @ labeled_tuples @ units @ workspace
-    @ output @ backend)
+    @ domains @ discovery @ unsupported @ since_5_4 @ units @ workspace @ output
+    @ backend)

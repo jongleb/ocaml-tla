@@ -396,9 +396,7 @@ let run request =
           | Invariant ->
               property state binding (Type_lowering.of_binding binding)
                 (fun argument ->
-                  Result.fold ~ok:(Ty.equal state.ty)
-                    ~error:(fun _ -> false)
-                    (Type_lowering.lower [] argument))
+                  Type_lowering.denotes ~state:state.ty argument = Same)
           | Automatic | Action | Init | Ignored -> None)
         bindings
     in

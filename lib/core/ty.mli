@@ -10,6 +10,7 @@ type t =
   | Sum of sum
   | Option of t
   | Result of { ok : t; error : t }
+  | Row of case * case list  (** A polymorphic variant, sorted by tag. *)
   | Record of record
   | Tuple of t list
 
@@ -48,6 +49,8 @@ val equal : t -> t -> bool
 val key : t -> string
 val option_name : string
 val option_cases : t -> case list
+val row_name : string
+val row_case : string -> t list -> case
 val result_name : string
 val result_cases : ok:t -> error:t -> case list
 val to_string : t -> string

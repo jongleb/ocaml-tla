@@ -23,9 +23,9 @@ let select (view : Program.view) =
 
 let init (view : Program.view) state bindings exports =
   let is_state (binding : Program.binding) used_at =
-    match Type_lowering.lower [] used_at with
-    | Ok ty when Ty.equal ty state.ty -> (binding, used_at)
-    | Ok _ | Error _ ->
+    match Type_lowering.denotes ~state:state.ty used_at with
+    | Same -> (binding, used_at)
+    | Other ->
         Reject.fail ~location:binding.definition.vb_loc "invalid_init"
           (Printf.sprintf "%s has type %s, not the state type %s"
              binding.qualified

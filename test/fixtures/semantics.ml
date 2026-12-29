@@ -360,3 +360,54 @@ module Till = struct
   let audit s = (s, assert (s.cash < 4))
   let[@tla.invariant] paid s = s.last <> Error (Short 2) || s.cash < 3
 end
+
+module Parcel = struct
+  type place = [ `Depot | `Road of int | `Home ]
+  type delay = [ `Late | `Lost of int ]
+  type t = { place : place; tries : int; last : (int, [ delay | `Closed ]) result }
+
+  let init = { place = `Depot; tries = 0; last = Ok 0 }
+  let ( let* ) = Result.bind
+  let ( let+ ) result f = match result with Ok value -> Ok (f value) | Error e -> Error e
+  let ( and+ ) a b = match (a, b) with Ok a, Ok b -> Ok (a, b) | Error e, _ | _, Error e -> Error e
+  let twice f x = f (f x)
+  let on_road s = match s.place with `Road n -> Ok n | `Depot | `Home -> Error `Closed
+  let early s = if s.tries > 2 then Error `Late else Ok s.tries
+
+  let drive s far =
+    let* n = on_road s in
+    let* tries = early s in
+    if n + far > 3 then Error (`Lost n) else Ok { s with place = `Road (n + far); tries = tries + 1 }
+  [@@tla.domain ("far", [ 1; 2 ])]
+
+  let leave s = match s.place with `Depot -> Some { s with place = `Road 0 } | #place -> None
+
+  let arrive s =
+    let+ n = on_road s and+ tries = early s in
+    (`Arrived (n, tries), { s with place = (if n = 3 then `Home else s.place) })
+
+  let note s =
+    let ( let* ) result f = match result with Ok value -> f value | Error e -> Error e in
+    let checked =
+      let* n = on_road s in
+      let* () = if n = 2 then Error `Late else Ok () in
+      Ok (twice (fun n -> if n > 4 then n else n + 1) n)
+    in
+    { s with last = (match checked with Error #delay -> Error (`Lost 9) | Error `Closed as closed -> closed | Ok _ as ok -> ok) }
+
+  let send s (way : [ `Back | `To of bool ]) =
+    match way with
+    | `Back -> { s with place = `Depot; tries = 0 }
+    | `To home -> if home && s.place = `Road 3 then { s with place = `Home } else s
+
+  let[@tla.invariant] known s = s.last <> Error (`Lost 9) || s.place <> `Home
+end
+
+module Light = struct
+  type t = [ `Red | `Green of bool | `Off ]
+
+  let init = `Red
+  let next : t -> t = function `Red -> `Green false | `Green blink -> if blink then `Red else `Green true | `Off -> `Off
+  let stop (s : t) = if s = `Off then assert false else `Off
+  let[@tla.invariant] shines s = s <> `Green true
+end

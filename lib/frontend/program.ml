@@ -65,6 +65,7 @@ type view = {
 let unit_of t = t.unit
 let inside home = { home; signatures = [] }
 let scope_unit scope = scope.home.unit
+let opaque_declared scope = scope.home.world.opaque
 
 let world store ~opaque =
   { store; indexes = Hashtbl.create 16; opaque; met = [] }

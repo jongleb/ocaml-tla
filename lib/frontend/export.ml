@@ -53,7 +53,16 @@ let classify (state : State.t) (role : Annotation.role) (target : Program.value)
       result
     <> []
   in
-  match (role, arguments, Type_lowering.variables used_at) with
+  let variables =
+    if
+      List.exists
+        (fun (_, argument) ->
+          Type_lowering.variables ~rows:`Exact argument = `Polymorphic)
+        arguments
+    then `Polymorphic
+    else Type_lowering.variables ~rows:`Open result
+  in
+  match (role, arguments, variables) with
   | Ignored, _, _ -> Not_a_transition "ignored by [@tla.ignore]"
   | Invariant, _, _ -> Not_a_transition "an invariant"
   | Init, _, _ -> Not_a_transition "the initial state"

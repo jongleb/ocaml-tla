@@ -18,11 +18,18 @@ type env = {
   active : string list;  (** Keys of the definitions being translated. *)
 }
 
-and closure = { definition : Typedtree.value_binding; captured : env }
-(** A function defined by a local [let], expanded where it is called. *)
+and closure = {
+  definition : Typedtree.expression;
+  scheme : Types.type_expr;
+  captured : env;
+}
+(** A function with a local name, expanded where it is called. *)
 
 (** An argument of a call: still OCaml, or translated already. *)
-type argument = Source of Typedtree.expression | Lowered of Expr.t
+type argument =
+  | Source of env * Typedtree.expression
+      (** With the scope it is written in. *)
+  | Lowered of Expr.t
 
 type callback = {
   before : (Expr.pattern * Expr.t) list;
@@ -62,7 +69,15 @@ let rec callable (binding : Program.binding) =
   | _ -> Binding binding
 
 let rec flatten (expression : Typedtree.expression) =
-  match (expression.exp_desc, expression.exp_extra) with
+  let special =
+    List.filter
+      (fun ((extra : Typedtree.exp_extra), _, _) ->
+        match extra with
+        | Texp_constraint _ -> false
+        | Texp_coerce _ | Texp_poly _ | Texp_newtype _ -> true)
+      expression.exp_extra
+  in
+  match (expression.exp_desc, special) with
   | Texp_function (params, Tfunction_body body), [] ->
       let inner, rest = flatten body in
       (params @ inner, rest)
@@ -194,8 +209,8 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
   List.iter
     (fun ((extra : Typedtree.pat_extra), _, _) ->
       match extra with
-      | Tpat_constraint _ | Tpat_open _ -> ()
-      | _ -> unsupported "type and module")
+      | Tpat_constraint _ | Tpat_open _ | Tpat_type _ -> ()
+      | _ -> unsupported "module")
     source.pat_extra;
   let ty = lower_type env source.pat_loc source.pat_type in
   match (Pattern_name.of_pattern source, source.pat_desc, ty) with
@@ -218,6 +233,8 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
       tagged Ty.option_name cstr_name patterns
   | None, Tpat_construct (_, { cstr_name; _ }, patterns, None), Result _ ->
       tagged Ty.result_name cstr_name patterns
+  | None, Tpat_variant (tag, payload, _), Row _ ->
+      tagged Ty.row_name (Ty.row_case tag []).case_name (Option.to_list payload)
   | None, Tpat_construct (_, _, [], None), List _ -> (env, Empty_list)
   | None, Tpat_construct (_, _, [ head; tail ], None), List _ ->
       let env, head = pattern t env head in
@@ -275,7 +292,8 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
     (fun ((extra : Typedtree.exp_extra), _, _) ->
       match extra with
       | Texp_constraint _ -> ()
-      | Texp_coerce _ -> unsupported "type coercions are"
+      | Texp_coerce _ when Program.opaque_declared env.scope = [] -> ()
+      | Texp_coerce _ -> unsupported "type coercions next to opaque types are"
       | Texp_poly _ | Texp_newtype _ -> unsupported "explicit polymorphism is")
     source.exp_extra;
   let type_of (expression : Typedtree.expression) =
@@ -341,7 +359,13 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
             is_function env.scope binding.vb_expr )
         with
         | Some id, `Function ->
-            let closure = { definition = binding; captured = env } in
+            let closure =
+              {
+                definition = binding.vb_expr;
+                scheme = binding.vb_pat.pat_type;
+                captured = env;
+              }
+            in
             ( {
                 inner with
                 closures =
@@ -406,8 +430,16 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
           | _ -> unsupported "this constructor is")
       | Opaque { opaque_name; _ } ->
           unsupported ("building the opaque " ^ opaque_name ^ " is")
-      | Int | String | Float | Record _ | Tuple _ ->
+      | Int | String | Float | Record _ | Row _ | Tuple _ ->
           unsupported "this constructor is")
+  | Texp_variant (tag, payload) ->
+      build
+        (Construct
+           {
+             type_name = Ty.row_name;
+             name = (Ty.row_case tag []).case_name;
+             arguments = List.map descend (Option.to_list payload);
+           })
   | Texp_record _ -> (
       let write (name, value) = (name, descend value) in
       match (Compat.record_expression source, type_of source) with
@@ -459,8 +491,61 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
   | Texp_try _ -> unsupported "exception handlers are"
   | Texp_lazy _ -> unsupported "lazy values are"
   | Texp_pack _ -> unsupported "first-class modules are"
-  | Texp_variant _ -> unsupported "polymorphic variants are"
-  | Texp_letop _ -> unsupported "binding operators are"
+  | Texp_letop { let_; ands; param; body; partial } ->
+      let operator (used : Typedtree.binding_op) =
+        {
+          source with
+          exp_desc =
+            Texp_ident
+              ( used.bop_op_path,
+                { used.bop_op_name with txt = Lident used.bop_op_name.txt },
+                used.bop_op_val );
+          exp_type = used.bop_op_type;
+          exp_loc = used.bop_loc;
+          exp_extra = [];
+        }
+      in
+      let joined first (used : Typedtree.binding_op) =
+        let { result; _ } : Type_lowering.arrows =
+          Type_lowering.arrows
+            { scope = env.scope; expression = used.bop_op_type }
+        in
+        Lowered
+          (call t env used.bop_loc
+             (lower_type env used.bop_loc result.expression)
+             (operator used)
+             [ first; Source (env, used.bop_exp) ])
+      in
+      let continuation =
+        {
+          source with
+          exp_desc =
+            Texp_function
+              ( [],
+                Tfunction_cases
+                  {
+                    cases = [ body ];
+                    partial;
+                    param;
+                    loc = body.c_rhs.exp_loc;
+                    exp_extra = None;
+                    attributes = [];
+                  } );
+          exp_type =
+            Btype.newgenty
+              (Tarrow
+                 ( Nolabel,
+                   body.c_lhs.pat_type,
+                   body.c_rhs.exp_type,
+                   Types.commu_ok ));
+          exp_extra = [];
+        }
+      in
+      call t env location (type_of source) (operator let_)
+        [
+          List.fold_left joined (Source (env, let_.bop_exp)) ands;
+          Source (env, continuation);
+        ]
   | _ -> (
       match Compat.local_open source with
       | Some ({ open_expr = { mod_desc = Tmod_ident _; _ }; _ }, body) ->
@@ -505,7 +590,7 @@ and apply t env source callee arguments =
     List.map
       (fun ((label : Asttypes.arg_label), argument) ->
         match (label, argument) with
-        | (Nolabel | Labelled _), Some argument -> Source argument
+        | (Nolabel | Labelled _), Some argument -> Source (env, argument)
         | (Nolabel | Labelled _), None ->
             fail env location "unsupported_call"
               "partial application is not supported here"
@@ -521,7 +606,11 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
   let unsupported message = fail env location "unsupported_call" message in
   let value = function
     | Lowered value -> value
-    | Source source -> lower t env source
+    | Source (written_in, source) -> lower t written_in source
+  in
+  let kind = function
+    | Lowered _ -> `Data
+    | Source (written_in, source) -> is_function written_in.scope source
   in
   let expand captured (definition : Typedtree.expression) =
     let params, body = flatten definition in
@@ -541,37 +630,69 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
       | _, _, Partial ->
           fail env param.fp_loc "partial_match"
             "this parameter pattern can fail"
-      | Tparam_pat source, (Nolabel | Labelled _), Total ->
-          let inner, pattern = pattern t inner source in
-          (inner, (pattern, argument))
+      | Tparam_pat source, (Nolabel | Labelled _), Total -> (
+          match (argument, kind argument) with
+          | Source (written_in, given), `Function ->
+              (match given.exp_desc with
+              | Texp_function _ | Texp_ident _ -> ()
+              | _ ->
+                  unsupported
+                    "a computed function cannot be passed to this function; \
+                     write fun ... -> ... here");
+              let named id =
+                {
+                  inner with
+                  closures =
+                    Locals.add (Ident.unique_name id)
+                      {
+                        definition = given;
+                        scheme = given.exp_type;
+                        captured = written_in;
+                      }
+                      inner.closures;
+                }
+              in
+              ( Option.fold ~none:inner ~some:named
+                  (Pattern_name.of_pattern source),
+                None )
+          | (Source _ | Lowered _), _ ->
+              let argument = value argument in
+              let inner, pattern = pattern t inner source in
+              (inner, Some (pattern, argument)))
       | _ ->
           fail env param.fp_loc "unsupported_parameter"
             "optional parameters are not supported"
     in
-    let values = List.map value arguments in
-    let given = List.filteri (fun i _ -> i < List.length params) values in
+    let given, rest =
+      let count = List.length params in
+      ( List.filteri (fun i _ -> i < count) arguments,
+        List.filteri (fun i _ -> i >= count) arguments )
+    in
     let inner, bindings =
       List.fold_left_map bind captured (List.combine params given)
     in
     let body : Expr.t =
       match body with
       | `Expression body | `Cases (Typedtree.Tfunction_body body) -> (
-          match List.filteri (fun i _ -> i >= List.length params) values with
+          let evaluated argument =
+            match kind argument with
+            | `Function -> argument
+            | `Data -> Lowered (value argument)
+          in
+          match List.map evaluated rest with
           | [] -> lower t inner body
-          | rest ->
-              call t inner location ty body
-                (List.map (fun value -> Lowered value) rest))
+          | rest -> call t inner location ty body rest)
       | `Cases (Tfunction_cases { cases; partial; loc; _ }) ->
           (match partial with
           | Total -> ()
           | Partial ->
               fail inner loc "partial_match"
                 "this pattern match is not exhaustive");
-          let scrutinee = List.nth values (expected - 1) in
+          let scrutinee = value (List.hd rest) in
           let cases = List.map (case t inner) cases in
           { desc = Match (scrutinee, cases); ty; span = Reject.span loc }
     in
-    match bindings with
+    match List.filter_map Fun.id bindings with
     | [] -> body
     | bindings -> { body with desc = Let (bindings, body) }
   in
@@ -584,7 +705,7 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
             List.map
               (function
                 | (Asttypes.Nolabel | Labelled _), Some argument ->
-                    Source argument
+                    Source (env, argument)
                 | _ -> unsupported "this partial application is not supported")
               earlier
           in
@@ -606,25 +727,38 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
             | (Standard _ | Unresolved _) as value -> value)
       in
       match closure with
-      | Some { definition; captured } ->
+      | Some { definition; scheme; captured } -> (
           let instance =
             Type_lowering.instantiate ~outer:env.instance
               ~scheme:
-                {
-                  Type_lowering.scope = captured.scope;
-                  expression = definition.vb_pat.pat_type;
-                }
+                { Type_lowering.scope = captured.scope; expression = scheme }
               { scope = env.scope; expression = callee.exp_type }
           in
-          expand
+          let captured =
             { captured with instance = instance @ captured.instance }
-            definition.vb_expr
+          in
+          match (definition.exp_desc, definition.exp_extra) with
+          | Texp_ident _, [] -> call t captured location ty definition arguments
+          | _ -> expand captured definition)
       | None -> (
           match target () with
           | Standard name -> standard t env location ty name arguments
           | Unresolved reason -> unsupported (Path.name path ^ ": " ^ reason)
           | Binding binding when within_opaque binding ty = `Hidden ->
               unseen location ty (List.map value arguments)
+          | Binding binding
+            when List.exists
+                   (fun argument -> kind argument = `Function)
+                   arguments ->
+              let _, inner =
+                enter env location binding
+                  {
+                    Type_lowering.scope = env.scope;
+                    expression = callee.exp_type;
+                  }
+              in
+              t.names <- binding.qualified :: t.names;
+              expand inner binding.definition.vb_expr
           | Binding binding ->
               let id =
                 define t env location binding
@@ -653,14 +787,14 @@ and callback t env location ty argument =
   let unsupported message = fail env location "unsupported_call" message in
   match argument with
   | Lowered _ -> unsupported "this function argument is not supported"
-  | Source source -> (
+  | Source (env, source) -> (
       match (Compat.application source, source.exp_extra) with
       | Some (callee, earlier), [] ->
           let once (label, argument) =
             match ((label : Asttypes.arg_label), argument) with
             | (Nolabel | Labelled _), Some source -> (
                 match is_function env.scope source with
-                | `Function -> (None, Source source)
+                | `Function -> (None, Source (env, source))
                 | `Data ->
                     let value = lower t env source in
                     let binder = fresh t "given" in
@@ -691,7 +825,7 @@ and standard t env location ty name arguments : Expr.t =
   let build desc = make ty desc in
   let value = function
     | Lowered value -> value
-    | Source source -> lower t env source
+    | Source (written_in, source) -> lower t written_in source
   in
   let several arguments body =
     let bindings, values =
@@ -722,7 +856,7 @@ and standard t env location ty name arguments : Expr.t =
   let result_of argument =
     match argument with
     | Lowered _ -> unsupported "this function argument is not supported"
-    | Source source -> (
+    | Source (env, source) -> (
         let arrows =
           Type_lowering.arrows
             { scope = env.scope; expression = source.exp_type }
@@ -731,6 +865,7 @@ and standard t env location ty name arguments : Expr.t =
         | Ok ty -> ty
         | Error reason -> fail env location "unsupported_type" reason)
   in
+  let again name arguments = standard t env location ty name arguments in
   let element (list : Expr.t) =
     match list.ty with
     | List ty -> ty
@@ -997,6 +1132,31 @@ and standard t env location ty name arguments : Expr.t =
             on_option option ~none:(outcome "Error" missing)
               ~some:(outcome "Ok")
         | _ -> unsupported "this call is not supported")
+  | ("Option.product" | "Result.product"), [ first; second ] ->
+      let both first second = [ first; second ] in
+      several (both first second) (function
+        | [ first; second ] -> (
+            let tuple a b =
+              make (Ty.Tuple [ a.Expr.ty; b.Expr.ty ]) (Tuple (both a b))
+            in
+            match first.ty with
+            | Option _ ->
+                on_option first ~none:(none ty) ~some:(fun a ->
+                    on_option second ~none:(none ty) ~some:(fun b ->
+                        some (tuple a b)))
+            | _ ->
+                on_result first ~error:(outcome "Error") ~ok:(fun a ->
+                    on_result second ~error:(outcome "Error") ~ok:(fun b ->
+                        outcome "Ok" (tuple a b))))
+        | _ -> unsupported "this call is not supported")
+  | "Option.Syntax.let*", arguments -> again "Option.bind" arguments
+  | "Option.Syntax.let+", [ option; f ] -> again "Option.map" [ f; option ]
+  | "Option.Syntax.and*", arguments | "Option.Syntax.and+", arguments ->
+      again "Option.product" arguments
+  | "Result.Syntax.let*", arguments -> again "Result.bind" arguments
+  | "Result.Syntax.let+", [ result; f ] -> again "Result.map" [ f; result ]
+  | "Result.Syntax.and*", arguments | "Result.Syntax.and+", arguments ->
+      again "Result.product" arguments
   | "Result.ok", [ a ] -> outcome "Ok" (value a)
   | "Result.error", [ a ] -> outcome "Error" (value a)
   | "Result.is_ok", [ result ] ->
@@ -1048,7 +1208,7 @@ and standard t env location ty name arguments : Expr.t =
            Printf.sprintf "Stdlib.%s is not supported here" name
          else Printf.sprintf "Stdlib.(%s) is not supported here" name)
 
-and define t env location (binding : Program.binding) instance_type =
+and enter env location (binding : Program.binding) instance_type =
   let instance =
     Type_lowering.instantiate ~outer:env.instance
       ~scheme:
@@ -1063,17 +1223,22 @@ and define t env location (binding : Program.binding) instance_type =
     String.concat "|" (binding.key :: List.map type_key instance)
   in
   let chain = binding.qualified :: env.chain in
+  if List.mem key env.active then
+    Reject.fail ~location ~call_chain:(List.rev chain) "recursion"
+      (binding.qualified ^ " is recursive");
+  ( key,
+    {
+      scope = Program.inside binding.owner;
+      instance;
+      locals = Locals.empty;
+      closures = Locals.empty;
+      chain;
+      active = key :: env.active;
+    } )
+
+and define t env location (binding : Program.binding) instance_type =
+  let key, inner = enter env location binding instance_type in
   let translate () =
-    let inner =
-      {
-        scope = Program.inside binding.owner;
-        instance;
-        locals = Locals.empty;
-        closures = Locals.empty;
-        chain;
-        active = key :: env.active;
-      }
-    in
     let params, body = flatten binding.definition.vb_expr in
     let parameter env (param : Typedtree.function_param) =
       match (param.fp_kind, param.fp_arg_label, param.fp_partial) with
@@ -1156,9 +1321,6 @@ and define t env location (binding : Program.binding) instance_type =
     Hashtbl.replace t.known key id;
     id
   in
-  if List.mem key env.active then
-    Reject.fail ~location ~call_chain:(List.rev chain) "recursion"
-      (binding.qualified ^ " is recursive");
   match Hashtbl.find_opt t.known key with Some id -> id | None -> translate ()
 
 let empty scope chain =

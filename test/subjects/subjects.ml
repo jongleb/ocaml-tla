@@ -288,6 +288,59 @@ let till =
             | Error (Short _ as r) -> Printf.sprintf "Error (%s)" (refusal r)));
     }
 
+let parcel =
+  let open Semantics.Parcel in
+  let kept s = function Ok next -> next | Error _ -> s in
+  semantics "Parcel"
+    {
+      Native.init;
+      actions =
+        List.map
+          (fun far ->
+            (Printf.sprintf "drive %d" far, fun s -> kept s (drive s far)))
+          [ 1; 2 ]
+        @ List.map
+            (fun (way, shown) -> ("send " ^ shown, fun s -> send s way))
+            [
+              (`Back, "`Back");
+              (`To false, "(`To false)");
+              (`To true, "(`To true)");
+            ]
+        @ [
+            ("leave", fun s -> Option.value ~default:s (leave s));
+            ("arrive", fun s -> kept s (Result.map snd (arrive s)));
+            ("note", note);
+          ];
+      properties = [ (property "Parcel.known", known) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ place = %s; tries = %d; last = %s }"
+            (match s.place with
+            | `Depot -> "`Depot"
+            | `Home -> "`Home"
+            | `Road n -> Printf.sprintf "`Road %d" n)
+            s.tries
+            (match s.last with
+            | Ok n -> Printf.sprintf "Ok %d" n
+            | Error `Late -> "Error `Late"
+            | Error `Closed -> "Error `Closed"
+            | Error (`Lost n) -> Printf.sprintf "Error (`Lost %d)" n));
+    }
+
+let light =
+  let open Semantics.Light in
+  semantics "Light"
+    {
+      Native.init;
+      actions = [ ("next", next); ("stop", stop) ];
+      properties = [ (property "Light.shines", shines) ];
+      show =
+        (function
+        | `Red -> "`Red"
+        | `Off -> "`Off"
+        | `Green blink -> Printf.sprintf "`Green %b" blink);
+    }
+
 let products =
   let open Semantics.Products in
   let color = function Red -> "Red" | Green -> "Green" in
@@ -495,6 +548,8 @@ let all =
     queue;
     backoff;
     till;
+    parcel;
+    light;
     semantics "Overflowing"
       Semantics.Overflowing.
         {

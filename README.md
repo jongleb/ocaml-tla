@@ -163,7 +163,8 @@ With `(lang dune 3.21)`, this fails `dune runtest` when a property breaks:
 
 Supported: `unit`, `bool`, `int`, `float`, `string`, `option`, `result`, `list`, tuples, immutable
 records, variants with or without data, including inline records and instances of
-parameterized types; `let`, local functions, `if`, exhaustive `match` with nested
+parameterized types, polymorphic variants; `let`, local functions, functions that take
+functions, `let*` and other binding operators, `if`, exhaustive `match` with nested
 patterns, `|`, `as` and `when`, record updates, direct calls between modules,
 labeled arguments; `+`, `-`, `min`, `max`, comparisons, `=`, `<>`, `not`, `&&`,
 `||`, `assert`; and these standard functions:

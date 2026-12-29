@@ -100,6 +100,8 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
            (first :: rest))
   | Sum { sum_name; cases = first, rest; _ }, `List (`String text :: items) ->
       tagged sum_name (first :: rest) text items
+  | Row (first, rest), `List (`String text :: items) ->
+      tagged Ty.row_name (first :: rest) text items
   | Option ty, `List (`String text :: items) ->
       tagged Ty.option_name (Ty.option_cases ty) text items
   | Result { ok; error }, `List (`String text :: items) ->
@@ -132,6 +134,6 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
         let* values = all found in
         Ok (Value.Record (List.combine (List.map fst fields) values))
   | ( ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _
-      | Sum _ | Option _ | Result _ | Tuple _ | Record _ ),
+      | Sum _ | Option _ | Result _ | Row _ | Tuple _ | Record _ ),
       _ ) ->
       mismatch ()

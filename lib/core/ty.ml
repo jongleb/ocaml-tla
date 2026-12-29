@@ -10,6 +10,7 @@ type t =
   | Sum of sum
   | Option of t
   | Result of { ok : t; error : t }
+  | Row of case * case list
   | Record of record
   | Tuple of t list
 
@@ -41,10 +42,16 @@ let rec equal a b =
   | Sum a, Sum b -> String.equal a.sum_key b.sum_key
   | Option a, Option b -> equal a b
   | Result a, Result b -> equal a.ok b.ok && equal a.error b.error
+  | Row (a, more_a), Row (b, more_b) ->
+      let same a b =
+        String.equal a.case_name b.case_name
+        && List.equal equal a.payload b.payload
+      in
+      List.equal same (a :: more_a) (b :: more_b)
   | Record a, Record b -> String.equal a.record_key b.record_key
   | Tuple a, Tuple b -> List.equal equal a b
   | ( ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _
-      | Sum _ | Option _ | Result _ | Record _ | Tuple _ ),
+      | Sum _ | Option _ | Result _ | Row _ | Record _ | Tuple _ ),
       _ ) ->
       false
 
@@ -60,6 +67,11 @@ let rec key = function
   | Record { record_key; _ } -> record_key
   | Option ty -> "option(" ^ key ty ^ ")"
   | Result { ok; error } -> Printf.sprintf "result(%s,%s)" (key ok) (key error)
+  | Row (first, rest) ->
+      let case { case_name; payload } =
+        case_name ^ "(" ^ String.concat "," (List.map key payload) ^ ")"
+      in
+      "[" ^ String.concat "|" (List.map case (first :: rest)) ^ "]"
   | List ty -> "list(" ^ key ty ^ ")"
   | Tuple types -> "(" ^ String.concat "," (List.map key types) ^ ")"
 
@@ -71,6 +83,8 @@ let option_cases ty =
     { case_name = "Some"; payload = [ ty ] };
   ]
 
+let row_name = "row"
+let row_case tag payload = { case_name = "`" ^ tag; payload }
 let result_name = "result"
 
 let result_cases ~ok ~error =
@@ -92,13 +106,18 @@ let rec to_string = function
   | Option ty -> component ty ^ " option"
   | Result { ok; error } ->
       Printf.sprintf "(%s, %s) result" (to_string ok) (to_string error)
+  | Row (first, rest) ->
+      let case { case_name; payload } =
+        String.concat " of " (case_name :: List.map to_string payload)
+      in
+      "[ " ^ String.concat " | " (List.map case (first :: rest)) ^ " ]"
   | List ty -> component ty ^ " list"
   | Tuple types -> String.concat " * " (List.map component types)
 
 and component = function
   | Tuple _ as ty -> "(" ^ to_string ty ^ ")"
   | ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _ | Sum _
-    | Option _ | Result _ | Record _ ) as ty ->
+    | Option _ | Result _ | Row _ | Record _ ) as ty ->
       to_string ty
 
 let sources ty =
@@ -112,7 +131,7 @@ let sources ty =
     | Result { ok; error } -> visit ok @ visit error
     | Tuple types -> List.concat_map visit types
     | Record { fields; _ } -> List.concat_map (fun (_, ty) -> visit ty) fields
-    | Sum { cases = first, rest; _ } ->
+    | Sum { cases = first, rest; _ } | Row (first, rest) ->
         List.concat_map
           (fun { payload; _ } -> List.concat_map visit payload)
           (first :: rest)
@@ -129,7 +148,8 @@ let rec size ~count = function
   | Float | Opaque _ -> count Hidden
   | List _ -> count Lists
   | Variant { constructors = _, rest; _ } -> 1 + List.length rest
-  | Sum { cases = first, rest; _ } -> total ~count (first :: rest)
+  | Sum { cases = first, rest; _ } | Row (first, rest) ->
+      total ~count (first :: rest)
   | Option ty -> total ~count (option_cases ty)
   | Result { ok; error } -> total ~count (result_cases ~ok ~error)
   | Record { fields; _ } -> product ~count (List.map snd fields)
@@ -157,6 +177,7 @@ let rec enumerate ~values = function
         (first :: rest)
   | Sum { sum_name; cases = first, rest; _ } ->
       tagged ~values sum_name (first :: rest)
+  | Row (first, rest) -> tagged ~values row_name (first :: rest)
   | Option ty -> tagged ~values option_name (option_cases ty)
   | Result { ok; error } -> tagged ~values result_name (result_cases ~ok ~error)
   | Record { fields; _ } ->
@@ -190,7 +211,7 @@ let rec hidden_part ty =
   | Result { ok; error } -> List.find_map hidden_part [ ok; error ]
   | Tuple types -> List.find_map hidden_part types
   | Record { fields; _ } -> List.find_map (fun (_, ty) -> hidden_part ty) fields
-  | Sum { cases = first, rest; _ } ->
+  | Sum { cases = first, rest; _ } | Row (first, rest) ->
       List.find_map
         (fun { payload; _ } -> List.find_map hidden_part payload)
         (first :: rest)

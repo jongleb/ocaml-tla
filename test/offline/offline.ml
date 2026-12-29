@@ -329,6 +329,23 @@ let unsupported =
       "let keep s = if 1.5 < 2. then s else { n = s.n }";
     case "looking for floats" "compares values with a float inside"
       "let keep s = if List.mem 1.5 [ 2. ] then s else { n = s.n }";
+    case "an either on a number" "(a > b)"
+      "let keep s = if s.n > (0 [@tla.either]) then s else { n = s.n }";
+    case "an either inside a list function" "applied to each item"
+      "let late n = (float_of_int n > 1.5) [@tla.either]\n\
+       let keep s = { n = List.length (List.filter late [ s.n ]) }";
+    case "an either with a payload" "[malformed_attribute]"
+      "let keep s = if (1.5 > 2.) [@tla.either 1] then s else { n = s.n }";
+    case "too many choices" "14 [@tla.either]"
+      "let c s = if (1. > 2.) [@tla.either] then s else { n = s.n }\n\
+       let d s = c (c (c (c (c (c (c s))))))\n\
+       let keep s = d (d s)";
+    case "an either in a property" "[choice_outside_action]"
+      "let keep s = { n = s.n }\n\
+       let[@tla.invariant] young s = s.n = 0 || (1. > 2.) [@tla.either]";
+    case "an either at startup" "[unsafe_initialization]"
+      "let late = (1. > 2.) [@tla.either]\n\
+       let keep s = if late then s else { n = s.n }";
     case "integers from floats" "Stdlib.Float.to_int"
       "let keep s = { n = s.n + Float.to_int 1.5 }";
     case "float patterns" "[unsupported_pattern]"
@@ -410,6 +427,12 @@ let unsupported =
       (around
          "let keep (s : t) (f : float option) : t = if f = None then s else s")
       [ "[unsupported_parameter]"; "contains a float" ];
+    accepts "an either on anything that gives a bool"
+      (around
+         "module Clock = struct type t = int ref let late t = !t > 3 end\n\
+          let keep s = if ((Clock.late (ref 1) : bool) [@tla.either]) then s \
+          else { n = s.n }")
+      [ "Clock.late (ref 1) at m.ml"; "may be true or false every time" ];
     accepts "an opaque type"
       (around
          "module Span = struct\n\

@@ -11,6 +11,7 @@ type call =
   | Action of {
       action : Model.action;
       arguments : Value.t list;
+      decisions : (Model.choice * bool) list;  (** Those that matter. *)
       certainty : certainty;
     }
 

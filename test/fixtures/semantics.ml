@@ -411,3 +411,21 @@ module Light = struct
   let stop (s : t) = if s = `Off then assert false else `Off
   let[@tla.invariant] shines s = s <> `Green true
 end
+
+module Patience = struct
+  type phase = Idle | Waiting of int | Lost
+  type t = { phase : phase; waited : float; seen : bool }
+
+  let init = { phase = Idle; waited = 0.; seen = false }
+  let late s = (s.waited > 30.) [@tla.either]
+  let ask s = match s.phase with Idle | Lost -> { s with phase = Waiting 0 } | Waiting _ -> s
+
+  let tick s =
+    match s.phase with
+    | Waiting n when late s -> { s with phase = (if n < 2 then Waiting (n + 1) else Lost) }
+    | Idle | Waiting _ | Lost -> s
+
+  let[@tla.ignore] answer s ~loud = if late s && not loud then None else Some ({ s with phase = Idle; seen = loud }, loud)
+  let reply s (loud : bool) = answer s ~loud
+  let[@tla.invariant] fresh s = s.phase <> Lost || not s.seen
+end

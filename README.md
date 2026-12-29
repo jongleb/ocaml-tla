@@ -178,8 +178,20 @@ labeled arguments; `+`, `-`, `min`, `max`, comparisons, `=`, `<>`, `not`, `&&`,
   `to_option`, `value`
 
 Floats can be computed, stored and passed on, but their value is not known to the
-model, so code that compares or rounds them is refused. A type can be treated the same
-way, which keeps its implementation out of the model:
+model, so code that compares or rounds them is refused. Mark the comparison, and the
+model tries both answers:
+
+```ocaml
+let tick s ~now = if (now -. s.since > 30.) [@tla.either] then lose s else s
+```
+
+This works on any `bool` expression, which is then neither translated nor evaluated, and
+the compiler ignores the mark. Every evaluation picks anew, so two readings of one clock
+may disagree and a trace may show something that cannot happen; a trace names the answers
+it depends on. To ask once, bind the result with `let`. The mark is refused in `init`, in
+properties and in functions applied to each item of a list. The report lists every one.
+
+A type can be kept out of the model too, along with its implementation:
 
 ```ocaml
 [@@@tla.opaque: Duration.t]

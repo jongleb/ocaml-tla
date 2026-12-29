@@ -394,7 +394,11 @@ let of_model (model : Model.t) =
   List.iter
     (fun (func : Model.func) ->
       let operator = reserve ("Fn_" ^ func.id) in
-      let parameters = List.map binder func.params in
+      let parameters =
+        List.map binder
+          (func.params
+          @ List.map (fun (c : Model.choice) -> c.binder) func.choices)
+      in
       let code, totality =
         match translate func.body with
         | Pure code -> (code, Total)
@@ -450,6 +454,7 @@ let of_model (model : Model.t) =
           List.map
             (fun (p : Model.parameter) -> reserve ("p_" ^ p.name))
             action.parameters
+          @ List.map (fun _ -> reserve "p_either") (Model.choices model action)
         in
         define ppf operator parameters
           (running
@@ -461,15 +466,18 @@ let of_model (model : Model.t) =
       model.actions
   in
   let step (operator, (action : Model.action)) =
-    match action.parameters with
+    let bounds =
+      List.map
+        (fun (p : Model.parameter) ->
+          (reserve ("p_" ^ p.name), Set (List.map Encoding.value p.domain)))
+        action.parameters
+      @ List.map
+          (fun _ -> (reserve "p_either", Set [ Truth false; Truth true ]))
+          (Model.choices model action)
+    in
+    match bounds with
     | [] -> Name operator
-    | parameters ->
-        let bounds =
-          List.map
-            (fun (p : Model.parameter) ->
-              (reserve ("p_" ^ p.name), Set (List.map Encoding.value p.domain)))
-            parameters
-        in
+    | bounds ->
         Exists
           ( bounds,
             Apply (operator, List.map (fun (name, _) -> Name name) bounds) )
@@ -633,6 +641,16 @@ let of_model (model : Model.t) =
                          ("values", `List (List.map Value.to_json p.domain));
                        ])
                    action.parameters) );
+            ( "choices",
+              `List
+                (List.map
+                   (fun (c : Model.choice) ->
+                     `Assoc
+                       [
+                         ("expression", text c.text);
+                         ("source", Span.to_json c.span);
+                       ])
+                   (Model.choices model action)) );
           ] )
     in
     let check (operator, check) =

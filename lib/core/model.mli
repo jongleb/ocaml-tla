@@ -1,6 +1,10 @@
+type choice = { binder : Expr.binder; text : string; span : Span.t }
+(** A boolean the model is free to pick, in place of the expression [text]. *)
+
 type func = {
   id : string;
   params : Expr.binder list;
+  choices : choice list;  (** Passed after the parameters. *)
   body : Expr.t;
   span : Span.t;
 }
@@ -31,4 +35,9 @@ type t = {
   sites : Site.t list;
 }
 
-val arguments : action -> Value.t list list
+type input = { arguments : Value.t list; decisions : bool list }
+(** One way to take an action; decisions are in the order of its choices. *)
+
+val choices : t -> action -> choice list
+val inputs : t -> action -> input list
+val values : input -> Value.t list

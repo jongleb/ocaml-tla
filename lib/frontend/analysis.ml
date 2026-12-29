@@ -39,6 +39,7 @@ type t = {
   opaque : string list;
   diagnostics : Diagnostic.t list;
   assertions : Site.t list;
+  choices : Model.choice list;
   model : Model.t option;
 }
 
@@ -273,7 +274,18 @@ let run request =
       in
       let func =
         attempt (fun () ->
-            Lowering.transition lowering binding used_at successor)
+            let func = Lowering.transition lowering binding used_at successor in
+            let choices = Lowering.choices lowering func in
+            if
+              List.fold_left (fun total _ -> Ty.multiply total 2) total choices
+              > argument_limit
+            then
+              Reject.fail ~location "domain_too_large"
+                (Printf.sprintf
+                   "%s has %d argument tuples and %d [@tla.either], each of \
+                    them doubling the cases; the limit is %d"
+                   binding.qualified total (List.length choices) argument_limit);
+            func)
       in
       let action func : Model.action =
         { name; func; parameters = complete; span = info.action_span }
@@ -578,6 +590,19 @@ let run request =
       diagnostics;
       assertions =
         List.filter (fun (site : Site.t) -> site.kind = Assertion) sites;
+      choices =
+        List.fold_left
+          (fun kept (choice : Model.choice) ->
+            if
+              List.exists
+                (fun (other : Model.choice) -> other.span = choice.span)
+                kept
+            then kept
+            else kept @ [ choice ])
+          []
+          (List.concat_map
+             (fun (f : Model.func) -> f.choices)
+             (Lowering.functions lowering));
       model;
     }
   in

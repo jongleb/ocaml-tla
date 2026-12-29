@@ -33,10 +33,11 @@ let explore (model : Model.t) =
   in
   let calls (action : Model.action) =
     List.map
-      (fun arguments ->
-        ( String.concat " " (action.name :: List.map Value.to_argument arguments),
-          fun state -> run action.func (state :: arguments) ))
-      (Model.arguments action)
+      (fun (input : Model.input) ->
+        ( String.concat " "
+            (action.name :: List.map Value.to_argument input.arguments),
+          fun state -> run action.func (state :: Model.values input) ))
+      (Model.inputs model action)
   in
   Native.explore
     {

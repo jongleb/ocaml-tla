@@ -5,6 +5,8 @@ type t = {
   known : (string, string) Hashtbl.t;
   mutable functions : Model.func list;
   mutable sites : Site.t list;
+  mutable choices : Model.choice list;
+      (** Of the function being translated, latest first. *)
   mutable names : string list;
   mutable binders : int;
 }
@@ -43,6 +45,7 @@ let create () =
     known = Hashtbl.create 16;
     functions = [];
     sites = [];
+    choices = [];
     names = [];
     binders = 0;
   }
@@ -155,6 +158,31 @@ let lower_type env location expression =
 let fresh t name : Expr.binder =
   t.binders <- t.binders + 1;
   { name; id = t.binders }
+
+let choose t text span : Expr.t =
+  let binder = fresh t "either" in
+  t.choices <- { binder; text; span } :: t.choices;
+  { desc = Variable binder; ty = Bool; span }
+
+let choices t id =
+  (List.find (fun (f : Model.func) -> String.equal f.id id) t.functions).choices
+
+let invoke t id values =
+  Expr.Call
+    ( id,
+      values
+      @ List.map
+          (fun ({ text; span; _ } : Model.choice) -> choose t text span)
+          (choices t id) )
+
+let choosing t work =
+  let outer = t.choices in
+  t.choices <- [];
+  Fun.protect
+    ~finally:(fun () -> t.choices <- outer)
+    (fun () ->
+      let result = work () in
+      (result, List.rev t.choices))
 
 let site t env kind location : Site.t =
   let label =
@@ -284,6 +312,24 @@ let unseen location ty arguments : Expr.t =
              value ))
 
 let rec lower t env (source : Typedtree.expression) : Expr.t =
+  match Annotation.either source with
+  | Unmarked -> translate t env source
+  | Marked ->
+      let bare =
+        Untypeast.untype_expression
+          { source with exp_attributes = []; exp_extra = [] }
+      in
+      let text =
+        Format.asprintf "%t" (fun ppf ->
+            Format.pp_set_geometry ppf ~max_indent:900 ~margin:1000;
+            Pprintast.expression ppf bare)
+      in
+      choose t
+        (String.concat " "
+           (List.map String.trim (String.split_on_char '\n' text)))
+        (Reject.span source.exp_loc)
+
+and translate t env (source : Typedtree.expression) : Expr.t =
   let location = source.exp_loc in
   let unsupported what =
     fail env location "unsupported_expression" (what ^ " not supported")
@@ -344,7 +390,7 @@ let rec lower t env (source : Typedtree.expression) : Expr.t =
                     expression = source.exp_type;
                   }
               in
-              build (Call (id, []))
+              build (invoke t id [])
           | Standard _ when Ty.equal ty Float ->
               build (Constant (Opaque (Ty.to_string ty)))
           | Standard name -> unsupported ("Stdlib." ^ name ^ " is")
@@ -777,7 +823,7 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
                   (Printf.sprintf "%s needs exactly %d arguments here"
                      binding.qualified (List.length func.params));
               {
-                desc = Call (id, List.map value arguments);
+                desc = invoke t id (List.map value arguments);
                 ty;
                 span = Reject.span location;
               }))
@@ -934,17 +980,15 @@ and standard t env location ty name arguments : Expr.t =
   let fold list initial step =
     let accumulator = fresh t "reached" and item = fresh t "item" in
     let ty = initial.Expr.ty in
-    make ty
-      (Fold
-         {
-           list;
-           initial;
-           accumulator;
-           item;
-           step = step (variable accumulator ty) (variable item (element list));
-         })
+    let outside = t.choices in
+    let step = step (variable accumulator ty) (variable item (element list)) in
+    if List.compare_lengths t.choices outside <> 0 then
+      unsupported
+        "[@tla.either] is not supported in a function applied to each item of \
+         a list";
+    make ty (Fold { list; initial; accumulator; item; step })
   in
-  let choose condition (yes : Expr.t) no =
+  let branch condition (yes : Expr.t) no =
     make yes.ty (If (condition, yes, no))
   in
   let append a b = make a.Expr.ty (Append (a, b)) in
@@ -977,7 +1021,7 @@ and standard t env location ty name arguments : Expr.t =
         unsupported
           (Printf.sprintf
              "this compares values with a %s inside, which the model does not \
-              know"
+              know; add (...) [@tla.either] to try both answers"
              name))
       (Ty.hidden_part a.Expr.ty);
     match ((comparison : Expr.comparison), a.Expr.ty) with
@@ -989,7 +1033,7 @@ and standard t env location ty name arguments : Expr.t =
   let extremum comparison a b =
     several [ a; b ] (function
       | [ { ty = Float; _ }; _ ] -> unseen location Ty.Float []
-      | [ a; b ] when Ty.equal a.ty Int -> choose (compare comparison a b) a b
+      | [ a; b ] when Ty.equal a.ty Int -> branch (compare comparison a b) a b
       | _ -> unsupported "ordering is supported on int only")
   in
   let both a b body =
@@ -1036,7 +1080,7 @@ and standard t env location ty name arguments : Expr.t =
   | ("List.filter" | "List.find_all"), [ f; list ] ->
       using Bool f (fun f ->
           fold (value list) (empty ty) (fun reached item ->
-              choose (f [ item ]) (append reached (single item)) reached))
+              branch (f [ item ]) (append reached (single item)) reached))
   | "List.filter_map", [ f; list ] ->
       using (result_of f) f (fun f ->
           fold (value list) (empty ty) (fun reached item ->
@@ -1064,13 +1108,13 @@ and standard t env location ty name arguments : Expr.t =
   | "List.find_opt", [ f; list ] ->
       using Bool f (fun f ->
           first (value list) (fun item ->
-              choose (f [ item ]) (some item) (none ty)))
+              branch (f [ item ]) (some item) (none ty)))
   | "List.assoc_opt", [ key; list ] ->
       several [ key; list ] (function
         | [ wanted; list ] ->
             first list (fun item ->
                 pair item (fun key found ->
-                    choose (equal wanted key) (some found) (none ty)))
+                    branch (equal wanted key) (some found) (none ty)))
         | _ -> unsupported "this call is not supported")
   | "List.remove_assoc", [ key; list ] ->
       several [ key; list ] (function
@@ -1082,7 +1126,7 @@ and standard t env location ty name arguments : Expr.t =
                  (keep (truth false) (empty list.ty))
                  (fun reached item ->
                    pair reached (fun removed kept ->
-                       choose
+                       branch
                          (make Ty.Bool
                             (And
                                ( make Ty.Bool (Not removed),
@@ -1238,7 +1282,7 @@ and enter env location (binding : Program.binding) instance_type =
 
 and define t env location (binding : Program.binding) instance_type =
   let key, inner = enter env location binding instance_type in
-  let translate () =
+  let signature () =
     let params, body = flatten binding.definition.vb_expr in
     let parameter env (param : Typedtree.function_param) =
       match (param.fp_kind, param.fp_arg_label, param.fp_partial) with
@@ -1297,6 +1341,10 @@ and define t env location (binding : Program.binding) instance_type =
       | [] -> body
       | destructured -> { body with desc = Let (destructured, body) }
     in
+    (binders, body)
+  in
+  let translate () =
+    let (params, body), choices = choosing t signature in
     let taken id =
       List.exists (fun (f : Model.func) -> String.equal f.id id) t.functions
     in
@@ -1311,7 +1359,8 @@ and define t env location (binding : Program.binding) instance_type =
     let func : Model.func =
       {
         id;
-        params = binders;
+        params;
+        choices;
         body;
         span = Reject.span binding.definition.vb_loc;
       }
@@ -1333,7 +1382,7 @@ let empty scope chain =
     active = [];
   }
 
-let entry t (binding : Program.binding) (used_at : Type_lowering.t) =
+let translated t (binding : Program.binding) (used_at : Type_lowering.t) =
   let location = binding.definition.vb_loc in
   let translate body =
     define t (empty used_at.scope []) location body used_at
@@ -1347,8 +1396,20 @@ let entry t (binding : Program.binding) (used_at : Type_lowering.t) =
       Reject.fail ~location "unresolved_value"
         (binding.qualified ^ ": " ^ reason)
 
+let settled ~location name = function
+  | result, [] -> result
+  | _, ({ text; _ } : Model.choice) :: _ ->
+      Reject.fail ~location "choice_outside_action"
+        (Printf.sprintf "%s depends on (%s) [@tla.either]; only an action may"
+           name text)
+
+let entry t (binding : Program.binding) used_at =
+  let id = translated t binding used_at in
+  settled ~location:binding.definition.vb_loc binding.qualified
+    (id, choices t id)
+
 let transition t (binding : Program.binding) used_at (successor : Successor.t) =
-  let called = entry t binding used_at in
+  let called = translated t binding used_at in
   let id = called ^ "#next" in
   let span = Reject.span binding.definition.vb_loc in
   let make ty desc : Expr.t = { desc; ty; span } in
@@ -1416,13 +1477,14 @@ let transition t (binding : Program.binding) used_at (successor : Successor.t) =
           Reject.fail ~location:binding.definition.vb_loc "unsupported_type"
             (binding.qualified ^ " does not return the state")
     in
-    let body =
-      make kept.ty
-        (Let
-           ( [ (Bind returned, make reached.ty (Call (called, values))) ],
-             next reached successor ))
+    let body, choices =
+      choosing t (fun () ->
+          make kept.ty
+            (Let
+               ( [ (Bind returned, make reached.ty (invoke t called values)) ],
+                 next reached successor )))
     in
-    t.functions <- { id; params; body; span } :: t.functions;
+    t.functions <- { id; params; choices; body; span } :: t.functions;
     Hashtbl.replace t.known id id;
     id
   in
@@ -1431,4 +1493,6 @@ let transition t (binding : Program.binding) used_at (successor : Successor.t) =
   | Component _ | Some_of _ | Ok_of _ ->
       if Hashtbl.mem t.known id then id else define ()
 
-let expression t scope owner source = lower t (empty scope [ owner ]) source
+let expression t scope owner (source : Typedtree.expression) =
+  settled ~location:source.exp_loc owner
+    (choosing t (fun () -> lower t (empty scope [ owner ]) source))

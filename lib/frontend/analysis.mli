@@ -42,6 +42,7 @@ type t = {
   opaque : string list;  (** Types taken as opaque, by name. *)
   diagnostics : Diagnostic.t list;
   assertions : Site.t list;
+  choices : Model.choice list;  (** One for each place in the source. *)
   model : Model.t option;  (** Absent when any diagnostic is an error. *)
 }
 

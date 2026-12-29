@@ -44,13 +44,22 @@ let print t =
         | Reached state -> Value.to_ocaml state
         | Failed fault -> fault_text fault
       in
-      let note =
+      let decided, note =
         match step.call with
-        | Action { certainty = One_of count; _ } ->
-            Printf.sprintf "   (one of %d calls with this result)" count
-        | Init | Action { certainty = Only_call; _ } -> ""
+        | Init -> ([], "")
+        | Action { decisions; certainty; _ } ->
+            ( decisions,
+              match certainty with
+              | Only_call -> ""
+              | One_of count ->
+                  Printf.sprintf "   (one of %d calls with this result)" count
+            )
       in
-      line "%d  %-*s  %s%s" index width (call_text step.call) outcome note)
+      line "%d  %-*s  %s%s" index width (call_text step.call) outcome note;
+      List.iter
+        (fun (({ text; _ } : Model.choice), decision) ->
+          line "   when %s is %b" text decision)
+        decided)
     steps;
   let describe (analysis : Analysis.t) =
     line "state      %s"

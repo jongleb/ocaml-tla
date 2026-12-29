@@ -14,7 +14,9 @@ let check world ~(init : Program.binding option) (unit : Compiled_unit.t) =
         unsafe expression.exp_loc message
     | body -> (
         let id = "startup" in
-        let func : Model.func = { id; params = []; body; span = body.span } in
+        let func : Model.func =
+          { id; params = []; choices = []; body; span = body.span }
+        in
         match Eval.call (func :: Lowering.functions lowering) id [] with
         | Ok _ | Error (At { kind = Range; _ }) -> ()
         | Error (At { kind = Assertion; _ } | Unordered _) ->

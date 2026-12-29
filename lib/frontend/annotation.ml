@@ -179,6 +179,20 @@ let opaque (item : Typedtree.structure_item) =
 let opaques (unit : Compiled_unit.t) =
   List.filter_map opaque unit.structure.str_items
 
+let either (expression : Typedtree.expression) =
+  let attributes =
+    List.concat
+      (expression.exp_attributes
+      :: List.map (fun (_, _, attributes) -> attributes) expression.exp_extra)
+  in
+  if
+    List.exists
+      (fun (attribute : Parsetree.attribute) ->
+        String.equal attribute.attr_name.txt "tla.either")
+      attributes
+  then single "tla.either" attributes
+  else Unmarked
+
 let state attributes = single "tla.state" attributes
 let model attributes = single "tla.model" attributes
 
@@ -226,6 +240,27 @@ let reject_misplaced (unit : Compiled_unit.t) =
         (opaque item);
       visit_item item)
     unit.structure.str_items;
+  let choices =
+    {
+      Tast_iterator.default_iterator with
+      expr =
+        (fun self source ->
+          (match (either source, Types.get_desc source.exp_type) with
+          | Unmarked, _ -> ()
+          | Marked, Tconstr (path, [], _) when Path.same path Predef.path_bool
+            ->
+              accept (fun _ -> ()) source.exp_attributes;
+              List.iter
+                (fun (_, _, attributes) -> accept (fun _ -> ()) attributes)
+                source.exp_extra
+          | Marked, _ ->
+              Reject.fail ~location:source.exp_loc "unsupported_attribute"
+                "[@tla.either] goes on a bool, after its parentheses: (a > b) \
+                 [@tla.either]");
+          Tast_iterator.default_iterator.expr self source);
+    }
+  in
+  choices.structure choices unit.structure;
   let iterator place =
     {
       Tast_iterator.default_iterator with

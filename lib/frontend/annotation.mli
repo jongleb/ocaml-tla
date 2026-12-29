@@ -18,6 +18,10 @@ type opaque = { type_name : string; declared_at : Location.t }
 val binding : Parsetree.attributes -> binding
 val state : Parsetree.attributes -> mark
 val model : Parsetree.attributes -> mark
+
+val either : Typedtree.expression -> mark
+(** Whether the model may take the expression as true and as false. *)
+
 val opaques : Compiled_unit.t -> opaque list
 
 val checked_values :

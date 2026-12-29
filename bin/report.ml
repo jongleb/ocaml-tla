@@ -70,6 +70,19 @@ let assumptions t =
           details = [ ("type", `String name) ];
         })
       analysis.opaque
+    @ List.map
+        (fun ({ text; span; _ } : Model.choice) ->
+          {
+            kind = "choice";
+            description =
+              Printf.sprintf
+                "%s at %s may be true or false every time; evaluating it \
+                 neither fails nor has effects"
+                text (Span.to_string span);
+            details =
+              [ ("expression", `String text); ("source", Span.to_json span) ];
+          })
+        analysis.choices
     @ [
         {
           kind = "integer_range";

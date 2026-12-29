@@ -54,7 +54,9 @@ let rec call functions id arguments =
   let env =
     List.fold_left2
       (fun env (binder : Expr.binder) value -> Bindings.add binder.id value env)
-      Bindings.empty func.params arguments
+      Bindings.empty
+      (func.params @ List.map (fun (c : Model.choice) -> c.binder) func.choices)
+      arguments
   in
   eval functions env func.body
 

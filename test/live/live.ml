@@ -98,10 +98,11 @@ let membership (s : Subjects.t) =
         | state :: rest ->
             let next (action : Model.action) =
               List.filter_map
-                (fun arguments ->
+                (fun input ->
                   Result.to_option
-                    (Eval.call model.functions action.func (state :: arguments)))
-                (Model.arguments action)
+                    (Eval.call model.functions action.func
+                       (state :: Model.values input)))
+                (Model.inputs model action)
             in
             reach (state :: seen) (List.concat_map next model.actions @ rest)
       in
@@ -280,6 +281,49 @@ let () =
             arguments = [];
             code = 0;
             says = [ "4 distinct" ];
+          };
+        checked
+          {
+            title = "a trace names the choices that matter";
+            source =
+              "type t = { since : float; lost : bool; calm : bool }\n\
+               let init = { since = 0.; lost = false; calm = false }\n\
+               let tick s now =\n\
+               let calm = (now < 1.) [@tla.either] in\n\
+               if s.calm && (now -. s.since > 30.) [@tla.either] then { s with \
+               lost = true } else { s with calm }\n\
+               let[@tla.ignore] tick = tick\n\
+               let step s = tick s 5.\n\
+               let[@tla.invariant] here s = not s.lost";
+            arguments = [];
+            code = 1;
+            says =
+              [
+                "   when now < 1. is true\n2  step";
+                "   when (now -. s.since) > 30. is true\nstates";
+              ];
+          };
+        checked
+          {
+            title = "choices in the JSON report";
+            source =
+              "type t = { since : float; lost : bool; calm : bool }\n\
+               let init = { since = 0.; lost = false; calm = false }\n\
+               let tick s now =\n\
+               let calm = (now < 1.) [@tla.either] in\n\
+               if s.calm && (now -. s.since > 30.) [@tla.either] then { s with \
+               lost = true } else { s with calm }\n\
+               let[@tla.ignore] tick = tick\n\
+               let step s = tick s 5.\n\
+               let[@tla.invariant] here s = not s.lost";
+            arguments = [ "--json" ];
+            code = 1;
+            says =
+              [
+                "\"value\": true";
+                "\"kind\": \"choice\"";
+                "\"matching_calls\": 1";
+              ];
           };
         checked
           {

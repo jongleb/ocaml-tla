@@ -109,14 +109,15 @@ let print t =
           failure "evaluation_order" first.owner first.span
     in
     let step index (step : Replay.step) =
-      let arguments, span, alternatives =
+      let arguments, decisions, span, alternatives =
         match step.call with
         | Init ->
             ( [],
+              [],
               Option.bind t.analysis (fun (a : Analysis.t) ->
                   Option.map snd a.init),
               1 )
-        | Action { action; arguments; certainty } ->
+        | Action { action; arguments; decisions; certainty } ->
             ( List.map2
                 (fun (p : Model.parameter) value ->
                   `Assoc
@@ -126,6 +127,15 @@ let print t =
                       ("value", Value.to_json value);
                     ])
                 action.parameters arguments,
+              List.map
+                (fun ((choice : Model.choice), decision) ->
+                  `Assoc
+                    [
+                      ("expression", `String choice.text);
+                      ("value", `Bool decision);
+                      source choice.span;
+                    ])
+                decisions,
               Some action.span,
               match certainty with Only_call -> 1 | One_of count -> count )
       in
@@ -134,6 +144,7 @@ let print t =
           ("index", `Int index);
           ("call", `String (call_text step.call));
           ("arguments", `List arguments);
+          ("choices", `List decisions);
           ( "state",
             match step.outcome with
             | Reached state -> Value.to_json state

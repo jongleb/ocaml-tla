@@ -8,6 +8,7 @@ type call =
   | Action of {
       action : Model.action;
       arguments : Value.t list;
+      decisions : (Model.choice * bool) list;
       certainty : certainty;
     }
 
@@ -106,12 +107,12 @@ let run (spec : Spec.t) ~invariant json =
       List.concat_map
         (fun (action : Model.action) ->
           List.filter_map
-            (fun arguments ->
+            (fun input ->
               Option.map
-                (fun outcome -> (action, arguments, outcome))
+                (fun outcome -> (action, input, outcome))
                 (agrees (Some before) observed
-                   (call action.func (before :: arguments))))
-            (Model.arguments action))
+                   (call action.func (before :: Model.values input))))
+            (Model.inputs model action))
         model.actions
     in
     let preferred =
@@ -128,13 +129,58 @@ let run (spec : Spec.t) ~invariant json =
         Error
           (Printf.sprintf "replay cannot reproduce step %d of the TLC trace"
              position)
-    | (action, arguments, outcome) :: _ ->
-        let certainty =
-          match candidates with
-          | [ _ ] -> Only_call
-          | candidates -> One_of (List.length candidates)
+    | (action, { arguments; decisions }, outcome) :: _ ->
+        let calls =
+          List.sort_uniq compare
+            (List.map
+               (fun ((action : Model.action), (input : Model.input), _) ->
+                 (action.name, input.arguments))
+               candidates)
         in
-        Ok { call = Action { action; arguments; certainty }; outcome }
+        let certainty =
+          match calls with
+          | [ _ ] -> Only_call
+          | calls -> One_of (List.length calls)
+        in
+        let alternatives =
+          List.filter_map
+            (fun ((other : Model.action), (input : Model.input), _) ->
+              if
+                String.equal other.name action.name
+                && input.arguments = arguments
+              then Some input.decisions
+              else None)
+            candidates
+        in
+        let widen (free, alike) position =
+          let free = position :: free and alike = 2 * alike in
+          let agreeing =
+            List.filter
+              (fun other ->
+                List.for_all Fun.id
+                  (List.mapi
+                     (fun index decision ->
+                       List.mem index free
+                       || Bool.equal decision (List.nth decisions index))
+                     other))
+              alternatives
+          in
+          if List.length agreeing = alike then Some (free, alike) else None
+        in
+        let free, _ =
+          List.fold_left
+            (fun found position ->
+              Option.value ~default:found (widen found position))
+            ([], 1)
+            (List.mapi (fun position _ -> position) decisions)
+        in
+        let decisions =
+          List.filteri
+            (fun position _ -> not (List.mem position free))
+            (List.combine (Model.choices model action) decisions)
+        in
+        Ok
+          { call = Action { action; arguments; decisions; certainty }; outcome }
   in
   let rec follow position previous observed labels =
     match (previous.outcome, observed, labels) with

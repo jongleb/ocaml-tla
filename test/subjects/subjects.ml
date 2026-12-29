@@ -288,6 +288,35 @@ let till =
             | Error (Short _ as r) -> Printf.sprintf "Error (%s)" (refusal r)));
     }
 
+let patience =
+  let open Semantics.Patience in
+  let either name act =
+    List.map
+      (fun waited ->
+        (name, fun s -> { (act { s with waited }) with waited = s.waited }))
+      [ 0.; 60. ]
+  in
+  semantics "Patience"
+    {
+      Native.init;
+      actions =
+        (("ask", ask) :: either "tick" tick)
+        @ List.concat_map
+            (fun loud ->
+              either (Printf.sprintf "reply %b" loud) (fun s ->
+                  Option.fold ~none:s ~some:fst (reply s loud)))
+            [ false; true ];
+      properties = [ (property "Patience.fresh", fresh) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ phase = %s; waited = <float>; seen = %b }"
+            (match s.phase with
+            | Idle -> "Idle"
+            | Waiting n -> Printf.sprintf "Waiting %d" n
+            | Lost -> "Lost")
+            s.seen);
+    }
+
 let parcel =
   let open Semantics.Parcel in
   let kept s = function Ok next -> next | Error _ -> s in
@@ -548,6 +577,7 @@ let all =
     queue;
     backoff;
     till;
+    patience;
     parcel;
     light;
     semantics "Overflowing"

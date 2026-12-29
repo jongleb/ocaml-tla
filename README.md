@@ -244,3 +244,7 @@ a separate enumerator in `test/support/native.ml`. The 32 models in
 libraries. What differs between versions is behind `compat.mli`; to support
 another one, add its implementation to `lib/frontend/compat` and a rule to
 `lib/frontend/dune`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

@@ -24,5 +24,4 @@
 
 ## Next
 
-- Choose a license (left to the owner).
 - Deferred scope is in PLAN.md section 9.

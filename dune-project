@@ -4,6 +4,7 @@
 (source (github jongleb/ocaml-tla))
 (maintainers jongleb)
 (authors jongleb)
+(license MIT)
 
 (package
  (name ocaml-tla)

@@ -115,6 +115,8 @@ let print t =
           failure "integer_range" owner span
       | Evaluation_failed (At { kind = Items; owner; span; _ }) ->
           failure "list_items" owner span
+      | Evaluation_failed (At { kind = Depth; owner; span; _ }) ->
+          failure "call_depth" owner span
       | Evaluation_failed (Unordered (first, _)) ->
           failure "evaluation_order" first.owner first.span
     in

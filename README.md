@@ -175,7 +175,7 @@ Supported: `unit`, `bool`, `int`, `float`, `string`, `option`, `result`, `list`,
 records, variants with or without data, including inline records and instances of
 parameterized types, polymorphic variants; `let`, local functions, functions that take
 functions, `let*` and other binding operators, `if`, exhaustive `match` with nested
-patterns, `|`, `as` and `when`, record updates, direct calls between modules,
+patterns, `|`, `as` and `when`, recursive functions, record updates, direct calls between modules,
 labeled arguments; `+`, `-`, `min`, `max`, comparisons, `=`, `<>`, `not`, `&&`,
 `||`, `assert`; and these standard functions:
 
@@ -231,10 +231,14 @@ Strings are opaque too: they can be written, matched and compared, and nothing e
 ends as inconclusive when the time runs out.
 
 Anything else that an action, `init` or a property reaches is refused, with its
-location and call chain. That includes mutation, recursion, exceptions, functions
-as data, optional arguments, characters, recursive types, labeled tuples, other functors and
+location and call chain. That includes mutation, exceptions, functions
+as data, recursive functions that take functions, optional arguments, characters, recursive types, labeled tuples, other functors and
 multiplication. Such code is fine where the model does not reach it, as long as
 loading the module does not run it.
+
+Recursion is followed for up to 1,000 calls inside each other. A deeper one, or one that
+never ends, ends the check as inconclusive. `[@tla.either]` cannot be used in a recursive
+function. To run TLC yourself on what `emit` wrote, give Java a bigger stack: `-Xss256m`.
 
 Integers are checked against -1,000,000..1,000,000 at every step. Leaving that
 range ends the check as inconclusive. Deadlock is not reported.

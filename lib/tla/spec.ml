@@ -20,6 +20,13 @@ type code = Pure of Syntax.t | Checked of Syntax.t
 (** Whether calling a function can fail. *)
 type totality = Total | Partial
 
+type operator = {
+  operator_name : string;
+  totality : totality;
+  cycle : Site.t option;
+}
+(** One in a circle takes the depth of the call first. *)
+
 let no_fault = "none"
 
 let of_model (model : Model.t) =
@@ -30,7 +37,7 @@ let of_model (model : Model.t) =
   let ok = reserve "Ok" and failed = reserve "Fault" in
   let ranged = reserve "InRange" and merge = reserve "Merge" in
   let range_faults = reserve "RangeFaults" in
-  let rank = reserve "Rank" in
+  let rank = reserve "Rank" and depth = reserve "depth" in
   let ranked = ref [] and ordering = ref `Unused in
   let init = reserve "Init" and next = reserve "Next" in
   let operators = Hashtbl.create 16 in
@@ -175,228 +182,248 @@ let of_model (model : Model.t) =
     | _, Pure code -> Pure (Let (definitions, code))
     | _, Checked code -> Checked (Let (definitions, code))
   in
-  let rec translate (expr : Expr.t) =
-    match expr.desc with
-    | Constant value ->
-        ranked := Value.strings value @ !ranked;
-        Pure (Encoding.value value)
-    | Items inner | Collect inner -> translate inner
-    | Variable b -> Pure (Name (binder b))
-    | Let (bindings, body) ->
-        siblings
-          (List.map (fun (_, value) -> translate value) bindings)
-          (fun values ->
-            let rec destructure bindings values =
-              match (bindings, values) with
-              | (pattern, _) :: bindings, value :: values -> (
-                  let rest () = destructure bindings values in
-                  match (pattern : Expr.pattern) with
-                  | Bind b -> binding [ (binder b, value) ] (rest ())
-                  | Wildcard | Boolean _ | Integer _ | Text _ | Empty_list
-                  | Nullary _ ->
-                      rest ()
-                  | Cons _ | Named _ | Either _ | Tagged _ | Components _
-                  | Fields _ ->
-                      named "m" value (fun value ->
-                          binding (bound pattern value) (rest ())))
-              | _ -> translate body
-            in
-            destructure bindings values)
-    | If (condition, yes, no) ->
-        siblings
-          [ translate condition ]
-          (fun values ->
-            branches (translate yes) (translate no) (fun yes no ->
-                If (List.hd values, yes, no)))
-    | Match (scrutinee, cases) ->
-        siblings
-          [ translate scrutinee ]
-          (fun values ->
-            named "m" (List.hd values) (fun value ->
-                let rec choose = function
-                  | [] -> Pure (Text "unreachable")
-                  | ({ pattern; guard; body } : Expr.case) :: rest -> (
-                      let matches = tests pattern value in
-                      let inside code = binding (bound pattern value) code in
-                      let either_way others =
-                        branches
-                          (inside
-                             (siblings
-                                (List.map translate (Option.to_list guard))
-                                (fun holds ->
-                                  branches (translate body) others
-                                    (fun yes no -> If (all_of holds, yes, no)))))
-                          others
-                          (fun yes no ->
-                            match matches with
-                            | [] -> yes
-                            | _ -> If (all_of matches, yes, no))
-                      in
-                      match (guard, matches, rest) with
-                      | None, [], _ | None, _, [] -> inside (translate body)
-                      | None, _, _ ->
+  let reach operator ~depth arguments =
+    Apply
+      ( operator.operator_name,
+        Option.to_list (Option.map (fun _ -> depth) operator.cycle) @ arguments
+      )
+  in
+  let translate_in cycle =
+    let rec translate (expr : Expr.t) =
+      match expr.desc with
+      | Constant value ->
+          ranked := Value.strings value @ !ranked;
+          Pure (Encoding.value value)
+      | Items inner | Collect inner -> translate inner
+      | Variable b -> Pure (Name (binder b))
+      | Let (bindings, body) ->
+          siblings
+            (List.map (fun (_, value) -> translate value) bindings)
+            (fun values ->
+              let rec destructure bindings values =
+                match (bindings, values) with
+                | (pattern, _) :: bindings, value :: values -> (
+                    let rest () = destructure bindings values in
+                    match (pattern : Expr.pattern) with
+                    | Bind b -> binding [ (binder b, value) ] (rest ())
+                    | Wildcard | Boolean _ | Integer _ | Text _ | Empty_list
+                    | Nullary _ ->
+                        rest ()
+                    | Cons _ | Named _ | Either _ | Tagged _ | Components _
+                    | Fields _ ->
+                        named "m" value (fun value ->
+                            binding (bound pattern value) (rest ())))
+                | _ -> translate body
+              in
+              destructure bindings values)
+      | If (condition, yes, no) ->
+          siblings
+            [ translate condition ]
+            (fun values ->
+              branches (translate yes) (translate no) (fun yes no ->
+                  If (List.hd values, yes, no)))
+      | Match (scrutinee, cases) ->
+          siblings
+            [ translate scrutinee ]
+            (fun values ->
+              named "m" (List.hd values) (fun value ->
+                  let rec choose = function
+                    | [] -> Pure (Text "unreachable")
+                    | ({ pattern; guard; body } : Expr.case) :: rest -> (
+                        let matches = tests pattern value in
+                        let inside code = binding (bound pattern value) code in
+                        let either_way others =
                           branches
-                            (inside (translate body))
-                            (choose rest)
-                            (fun yes no -> If (all_of matches, yes, no))
-                      | Some _, _, _ -> (
-                          let name = reserve "rest" in
-                          let define code body =
-                            binding [ (name, code) ] body
-                          in
-                          match choose rest with
-                          | Pure code ->
-                              define code (either_way (Pure (Name name)))
-                          | Checked code ->
-                              define code (either_way (Checked (Name name)))))
-                in
-                choose cases))
-    | Construct { type_name; name; arguments } ->
-        siblings (List.map translate arguments) (fun values ->
-            Pure (Sequence (Text (Encoding.tag ~type_name name) :: values)))
-    | List exprs ->
-        siblings (List.map translate exprs) (fun values ->
-            Pure (Sequence values))
-    | Append (a, b) -> infix "\\o" a b (fun result -> Pure result)
-    | Length list ->
-        siblings [ translate list ] (fun values -> Pure (Apply ("Len", values)))
-    | Fold { list; initial; accumulator; item; step } ->
-        siblings
-          [ translate list; translate initial ]
-          (fun values ->
-            let initial = List.nth values 1 in
-            named "l" (List.hd values) (fun list ->
-                let name = reserve "fold" and index = reserve "i" in
-                let earlier =
-                  At (Name name, Infix ("-", Name index, Integer 1))
-                in
-                let iterate start next =
-                  Iterate
-                    {
-                      name;
-                      index;
-                      last = Apply ("Len", [ list ]);
-                      body = If (Infix ("=", Name index, Integer 0), start, next);
-                    }
-                in
-                let inside reached code =
-                  Let
-                    ( [
-                        (binder accumulator, reached);
-                        (binder item, At (list, Name index));
-                      ],
-                      code )
-                in
-                match translate step with
-                | Pure code -> Pure (iterate initial (inside earlier code))
-                | Checked code ->
-                    let result = reserve "r" in
-                    Checked
-                      (iterate
-                         (Apply (ok, [ initial ]))
-                         (Let
-                            ( [ (result, earlier) ],
-                              If
-                                ( succeeded (Name result),
-                                  inside (Item (Name result, 2)) code,
-                                  Name result ) )))))
-    | Tuple exprs ->
-        siblings (List.map translate exprs) (fun values ->
-            Pure (Sequence values))
-    | Record fields ->
-        siblings
-          (List.map (fun (_, value) -> translate value) fields)
-          (fun values ->
-            let name (field, _) = record_field expr field in
-            Pure (Record (List.combine (List.map name fields) values)))
-    | Update (base, updates) ->
-        siblings
-          (translate base
-          :: List.map (fun (_, value) -> translate value) updates)
-          (fun values ->
-            let name (field, _) = record_field expr field in
-            named "m" (List.hd values) (fun base ->
-                Pure
-                  (Except
-                     ( base,
-                       List.combine (List.map name updates) (List.tl values) ))))
-    | Field (record, name) ->
-        siblings
-          [ translate record ]
-          (fun values ->
-            Pure (Member (List.hd values, record_field record name)))
-    | Add (site, a, b) -> arithmetic "+" site a b
-    | Subtract (site, a, b) -> arithmetic "-" site a b
-    | Negate operand ->
-        siblings
-          [ translate operand ]
-          (fun values -> Pure (Prefix ("-", List.hd values)))
-    | Compare (comparison, a, b) ->
-        let operator =
-          match comparison with
-          | Less -> "<"
-          | Less_equal -> "<="
-          | Greater -> ">"
-          | Greater_equal -> ">="
-          | Equal -> "="
-          | Different -> "#"
-        in
-        siblings
-          [ translate a; translate b ]
-          (fun values ->
-            let place value =
-              match (comparison, a.ty) with
-              | (Less | Less_equal | Greater | Greater_equal), String ->
-                  ordering := `Used;
-                  At (Name rank, value)
-              | _ -> value
-            in
-            Pure
-              (Infix
-                 (operator, place (List.hd values), place (List.nth values 1))))
-    | Not operand ->
-        siblings
-          [ translate operand ]
-          (fun values -> Pure (Prefix ("~", List.hd values)))
-    | And (a, b) ->
-        siblings
-          [ translate a ]
-          (fun values ->
-            branches (translate b) (Pure (Truth false)) (fun yes no ->
-                If (List.hd values, yes, no)))
-    | Or (a, b) ->
-        siblings
-          [ translate a ]
-          (fun values ->
-            branches (Pure (Truth true)) (translate b) (fun yes no ->
-                If (List.hd values, yes, no)))
-    | Call (id, arguments) ->
-        let operator, totality = Hashtbl.find operators id in
-        siblings (List.map translate arguments) (fun values ->
-            let call = Apply (operator, values) in
-            match totality with Total -> Pure call | Partial -> Checked call)
-    | Assert (site, condition) ->
-        siblings
-          [ translate condition ]
-          (fun values ->
-            Checked
-              (If
-                 ( List.hd values,
-                   Apply (ok, [ Encoding.value Unit ]),
-                   Apply (failed, [ Text site.tag ]) )))
-    | Fail site -> Checked (Apply (failed, [ Text site.tag ]))
-  and infix operator a b body =
-    siblings
-      [ translate a; translate b ]
-      (fun values -> body (Infix (operator, List.hd values, List.nth values 1)))
-  and arithmetic operator (site : Site.t) a b =
-    infix operator a b (fun result ->
-        named "n" result (fun n ->
-            Checked
-              (If
-                 ( Apply (ranged, [ n ]),
-                   Apply (ok, [ n ]),
-                   Apply (failed, [ Text site.tag ]) ))))
+                            (inside
+                               (siblings
+                                  (List.map translate (Option.to_list guard))
+                                  (fun holds ->
+                                    branches (translate body) others
+                                      (fun yes no -> If (all_of holds, yes, no)))))
+                            others
+                            (fun yes no ->
+                              match matches with
+                              | [] -> yes
+                              | _ -> If (all_of matches, yes, no))
+                        in
+                        match (guard, matches, rest) with
+                        | None, [], _ | None, _, [] -> inside (translate body)
+                        | None, _, _ ->
+                            branches
+                              (inside (translate body))
+                              (choose rest)
+                              (fun yes no -> If (all_of matches, yes, no))
+                        | Some _, _, _ -> (
+                            let name = reserve "rest" in
+                            let define code body =
+                              binding [ (name, code) ] body
+                            in
+                            match choose rest with
+                            | Pure code ->
+                                define code (either_way (Pure (Name name)))
+                            | Checked code ->
+                                define code (either_way (Checked (Name name)))))
+                  in
+                  choose cases))
+      | Construct { type_name; name; arguments } ->
+          siblings (List.map translate arguments) (fun values ->
+              Pure (Sequence (Text (Encoding.tag ~type_name name) :: values)))
+      | List exprs ->
+          siblings (List.map translate exprs) (fun values ->
+              Pure (Sequence values))
+      | Append (a, b) -> infix "\\o" a b (fun result -> Pure result)
+      | Length list ->
+          siblings
+            [ translate list ]
+            (fun values -> Pure (Apply ("Len", values)))
+      | Fold { list; initial; accumulator; item; step } ->
+          siblings
+            [ translate list; translate initial ]
+            (fun values ->
+              let initial = List.nth values 1 in
+              named "l" (List.hd values) (fun list ->
+                  let name = reserve "fold" and index = reserve "i" in
+                  let earlier =
+                    At (Name name, Infix ("-", Name index, Integer 1))
+                  in
+                  let iterate start next =
+                    Iterate
+                      {
+                        name;
+                        index;
+                        last = Apply ("Len", [ list ]);
+                        body =
+                          If (Infix ("=", Name index, Integer 0), start, next);
+                      }
+                  in
+                  let inside reached code =
+                    Let
+                      ( [
+                          (binder accumulator, reached);
+                          (binder item, At (list, Name index));
+                        ],
+                        code )
+                  in
+                  match translate step with
+                  | Pure code -> Pure (iterate initial (inside earlier code))
+                  | Checked code ->
+                      let result = reserve "r" in
+                      Checked
+                        (iterate
+                           (Apply (ok, [ initial ]))
+                           (Let
+                              ( [ (result, earlier) ],
+                                If
+                                  ( succeeded (Name result),
+                                    inside (Item (Name result, 2)) code,
+                                    Name result ) )))))
+      | Tuple exprs ->
+          siblings (List.map translate exprs) (fun values ->
+              Pure (Sequence values))
+      | Record fields ->
+          siblings
+            (List.map (fun (_, value) -> translate value) fields)
+            (fun values ->
+              let name (field, _) = record_field expr field in
+              Pure (Record (List.combine (List.map name fields) values)))
+      | Update (base, updates) ->
+          siblings
+            (translate base
+            :: List.map (fun (_, value) -> translate value) updates)
+            (fun values ->
+              let name (field, _) = record_field expr field in
+              named "m" (List.hd values) (fun base ->
+                  Pure
+                    (Except
+                       ( base,
+                         List.combine (List.map name updates) (List.tl values)
+                       ))))
+      | Field (record, name) ->
+          siblings
+            [ translate record ]
+            (fun values ->
+              Pure (Member (List.hd values, record_field record name)))
+      | Add (site, a, b) -> arithmetic "+" site a b
+      | Subtract (site, a, b) -> arithmetic "-" site a b
+      | Negate operand ->
+          siblings
+            [ translate operand ]
+            (fun values -> Pure (Prefix ("-", List.hd values)))
+      | Compare (comparison, a, b) ->
+          let operator =
+            match comparison with
+            | Less -> "<"
+            | Less_equal -> "<="
+            | Greater -> ">"
+            | Greater_equal -> ">="
+            | Equal -> "="
+            | Different -> "#"
+          in
+          siblings
+            [ translate a; translate b ]
+            (fun values ->
+              let place value =
+                match (comparison, a.ty) with
+                | (Less | Less_equal | Greater | Greater_equal), String ->
+                    ordering := `Used;
+                    At (Name rank, value)
+                | _ -> value
+              in
+              Pure
+                (Infix
+                   (operator, place (List.hd values), place (List.nth values 1))))
+      | Not operand ->
+          siblings
+            [ translate operand ]
+            (fun values -> Pure (Prefix ("~", List.hd values)))
+      | And (a, b) ->
+          siblings
+            [ translate a ]
+            (fun values ->
+              branches (translate b) (Pure (Truth false)) (fun yes no ->
+                  If (List.hd values, yes, no)))
+      | Or (a, b) ->
+          siblings
+            [ translate a ]
+            (fun values ->
+              branches (Pure (Truth true)) (translate b) (fun yes no ->
+                  If (List.hd values, yes, no)))
+      | Call (id, arguments) ->
+          let operator = Hashtbl.find operators id in
+          let depth =
+            if operator.cycle = cycle then Infix ("+", Name depth, Integer 1)
+            else Integer 0
+          in
+          siblings (List.map translate arguments) (fun values ->
+              let call = reach operator ~depth values in
+              match operator.totality with
+              | Total -> Pure call
+              | Partial -> Checked call)
+      | Assert (site, condition) ->
+          siblings
+            [ translate condition ]
+            (fun values ->
+              Checked
+                (If
+                   ( List.hd values,
+                     Apply (ok, [ Encoding.value Unit ]),
+                     Apply (failed, [ Text site.tag ]) )))
+      | Fail site -> Checked (Apply (failed, [ Text site.tag ]))
+    and infix operator a b body =
+      siblings
+        [ translate a; translate b ]
+        (fun values ->
+          body (Infix (operator, List.hd values, List.nth values 1)))
+    and arithmetic operator (site : Site.t) a b =
+      infix operator a b (fun result ->
+          named "n" result (fun n ->
+              Checked
+                (If
+                   ( Apply (ranged, [ n ]),
+                     Apply (ok, [ n ]),
+                     Apply (failed, [ Text site.tag ]) ))))
+    in
+    translate
   in
   let define ppf name parameters body =
     Format.fprintf ppf "@[<v 2>%s ==@ %a@]@.@."
@@ -408,25 +435,51 @@ let of_model (model : Model.t) =
   let buffer = Buffer.create 4096 in
   let ppf = Format.formatter_of_buffer buffer in
   Format.pp_set_geometry ppf ~max_indent:90 ~margin:110;
+  let circular =
+    List.filter
+      (fun (func : Model.func) -> Option.is_some func.cycle)
+      model.functions
+  in
   List.iter
     (fun (func : Model.func) ->
-      let operator = reserve ("Fn_" ^ func.id) in
+      let operator_name = reserve ("Fn_" ^ func.id) in
+      let places =
+        "_" :: List.map (fun _ -> "_") func.params |> String.concat ", "
+      in
+      Format.fprintf ppf "RECURSIVE %s(%s)@.@." operator_name places;
+      Hashtbl.replace operators func.id
+        { operator_name; totality = Partial; cycle = func.cycle })
+    circular;
+  List.iter
+    (fun (func : Model.func) ->
+      let code = translate_in func.cycle func.body in
       let parameters =
         List.map binder
           (func.params
           @ List.map (fun (c : Model.choice) -> c.binder) func.choices)
       in
-      let code, totality =
-        match translate func.body with
-        | Pure code -> (code, Total)
-        | Checked code -> (code, Partial)
-      in
-      Hashtbl.replace operators func.id (operator, totality);
-      define ppf operator parameters code)
+      match func.cycle with
+      | Some site ->
+          define ppf (Hashtbl.find operators func.id).operator_name
+            (depth :: parameters)
+            (If
+               ( Infix (">", Name depth, Integer Model.deepest),
+                 Apply (failed, [ Text site.tag ]),
+                 as_checked code ))
+      | None ->
+          let operator_name = reserve ("Fn_" ^ func.id) in
+          let code, totality =
+            match code with
+            | Pure code -> (code, Total)
+            | Checked code -> (code, Partial)
+          in
+          Hashtbl.replace operators func.id
+            { operator_name; totality; cycle = None };
+          define ppf operator_name parameters code)
     model.functions;
-  let totality func = snd (Hashtbl.find operators func) in
+  let totality func = (Hashtbl.find operators func).totality in
   let call func arguments =
-    Apply (fst (Hashtbl.find operators func), arguments)
+    reach (Hashtbl.find operators func) ~depth:(Integer 0) arguments
   in
   let entry_points =
     model.init :: List.map (fun (a : Model.action) -> a.func) model.actions
@@ -564,7 +617,7 @@ let of_model (model : Model.t) =
        (List.filter_map
           (fun (site : Site.t) ->
             match site.kind with
-            | Range | Items -> Some (Text site.tag)
+            | Range | Items | Depth -> Some (Text site.tag)
             | Assertion -> None)
           model.sites));
   (match !ordering with
@@ -745,13 +798,14 @@ let of_model (model : Model.t) =
                 (match site.kind with
                 | Assertion -> "assertion"
                 | Range -> "range"
-                | Items -> "items") );
+                | Items -> "items"
+                | Depth -> "depth") );
             ("function", text site.owner);
             ("source", Span.to_json site.span);
           ] )
     in
     let func (f : Model.func) =
-      ( fst (Hashtbl.find operators f.id),
+      ( (Hashtbl.find operators f.id).operator_name,
         `Assoc [ ("name", text f.id); ("source", Span.to_json f.span) ] )
     in
     `Assoc

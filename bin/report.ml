@@ -138,6 +138,9 @@ let site_text (site : Site.t) =
         "a list in %s has more items than [@tla.either] allows for at %s; \
          write [@tla.either 6] to allow for 6"
         site.owner (Span.to_string site.span)
+  | Depth ->
+      Printf.sprintf "more than %d nested calls of %s from %s" Model.deepest
+        site.owner (Span.to_string site.span)
 
 let extent_text = function
   | Model.Once _ -> None

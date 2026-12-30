@@ -574,3 +574,66 @@ module Merged = struct
   let right s = { counts = Counts.union (fun _ ours _ -> Some ours) (Counts.of_list [ (4, 0); (2, 3) ]) s.counts }
   let[@tla.invariant] known s = Counts.cardinal s.counts <= 5
 end
+
+module Loops = struct
+  type job = { id : int; needs : int list }
+  type t = { jobs : job list; ready : int list; total : int; even : bool }
+
+  let init = { jobs = [ { id = 1; needs = [ 2; 3 ] }; { id = 2; needs = [ 3 ] }; { id = 3; needs = [] } ]; ready = []; total = 0; even = true }
+
+  let rec sum = function [] -> 0 | n :: rest -> n + sum rest
+  let rec same_length a b = match (a, b) with [], [] -> true | _ :: a, _ :: b -> same_length a b | [], _ :: _ | _ :: _, [] -> false
+  let rec is_even n = n = 0 || is_odd (n - 1)
+  and is_odd n = n <> 0 && is_even (n - 1)
+
+  let without wanted list =
+    let rec go kept = function
+      | [] -> List.rev kept
+      | item :: rest when item = wanted -> go kept rest
+      | item :: rest -> go (item :: kept) rest
+    in
+    go [] list
+
+  let first_such holds list =
+    let rec look = function [] -> None | item :: rest -> if holds item then Some item else look rest in
+    look list
+
+  let count s = { s with total = sum s.ready; even = is_even (List.length s.ready) }
+
+  let next s =
+    match first_such (fun job -> job.needs = [] && not (List.mem job.id s.ready)) s.jobs with
+    | None -> s
+    | Some job ->
+        let jobs = List.map (fun other -> { other with needs = without job.id other.needs }) s.jobs in
+        { s with jobs; ready = job.id :: s.ready }
+
+  let rec undo s = match s.ready with [] -> s | last :: rest -> if last = 2 then { s with ready = rest } else undo { s with ready = rest; total = max 0 (s.total - 1) }
+
+  let zigzag s =
+    let limit = List.length s.jobs in
+    let rec up n = if n >= limit then n else if s.even then down (n + 1) else up (n + 2)
+    and down n = if n >= limit then 0 - n else up (n + s.total - s.total) in
+    { s with total = max 0 (up 0) + max 0 (down 1) }
+
+  let twice s =
+    let keep = first_such (fun n -> n > 1) s.ready and other = first_such (fun n -> n < 2) s.ready in
+    match (keep, other) with
+    | Some a, Some b -> { s with total = without a [ b; a; b ] |> sum }
+    | _ -> { s with even = same_length s.ready [ 1; 2 ] && same_length [ s.even ] [ false ] }
+
+  let bound s =
+    let ( let* ) found next = if List.length s.ready > 2 then None else Option.bind found next in
+    let rec climb n = if n > 2 then Some n else let* higher = Some (n + 1) in climb higher in
+    { s with total = Option.value ~default:0 (climb 0) }
+
+  let guarded s =
+    let rec all = function [] -> () | n :: rest -> assert (n < 4); all rest in
+    all s.ready;
+    s
+
+  let[@tla.invariant] distinct s =
+    let rec go = function [] -> true | n :: rest -> (not (List.mem n rest)) && go rest in
+    go s.ready
+
+  let[@tla.step] near before after = sum after.ready < sum before.ready + 4
+end

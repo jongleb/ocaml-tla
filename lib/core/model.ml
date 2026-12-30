@@ -11,9 +11,12 @@ type func = {
   id : string;
   params : Expr.binder list;
   choices : choice list;
+  cycle : Site.t option;
   body : Expr.t;
   span : Span.t;
 }
+
+let deepest = 1000
 
 type parameter = { name : string; ty : Ty.t; domain : Value.t list }
 

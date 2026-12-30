@@ -17,9 +17,15 @@ type func = {
   id : string;
   params : Expr.binder list;
   choices : choice list;  (** Passed after the parameters. *)
+  cycle : Site.t option;
+      (** Shared by the functions that call each other in a circle; fails when
+          the calls between them nest too deep. *)
   body : Expr.t;
   span : Span.t;
 }
+
+val deepest : int
+(** How many calls within a circle may be waiting for the last one. *)
 
 type parameter = {
   name : string;
@@ -48,7 +54,8 @@ type t = {
   init_span : Span.t;
   actions : action list;
   properties : property list;
-  functions : func list;  (** Callees come before callers. *)
+  functions : func list;
+      (** Callees come before callers, except in a circle. *)
   sites : Site.t list;
 }
 

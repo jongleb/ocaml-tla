@@ -43,7 +43,9 @@ let rec bind pattern value env =
       _ ) ->
       ill_typed "pattern does not fit its value"
 
-let rec call functions id arguments =
+type frame = { cycle : Site.t option; depth : int }
+
+let rec enter functions caller id arguments =
   let func =
     match
       List.find_opt (fun (f : Model.func) -> String.equal f.id id) functions
@@ -58,12 +60,23 @@ let rec call functions id arguments =
       (func.params @ List.map (fun (c : Model.choice) -> c.binder) func.choices)
       arguments
   in
-  eval functions env func.body
+  let frame =
+    {
+      cycle = func.cycle;
+      depth =
+        (if Option.is_some func.cycle && func.cycle = caller.cycle then
+           caller.depth + 1
+         else 0);
+    }
+  in
+  match func.cycle with
+  | Some site when frame.depth > Model.deepest -> Error (Fault.At site)
+  | Some _ | None -> eval functions frame env func.body
 
-and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
+and eval functions frame env (expr : Expr.t) : (Value.t, Fault.t) result =
   let ( let* ) = Result.bind in
   let truth expr =
-    let* value = eval functions env expr in
+    let* value = eval functions frame env expr in
     match value with
     | Bool b -> Ok b
     | Unit | Int _ | String _ | Opaque _ | List _ | Constructor _ | Tagged _
@@ -77,7 +90,7 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
         | Ok value, Ok values -> Ok (value :: values)
         | Error fault, Error other -> Error (Fault.merge fault other)
         | Error fault, Ok _ | Ok _, Error fault -> Error fault)
-      (List.map (eval functions env) exprs)
+      (List.map (eval functions frame env) exprs)
       (Ok [])
   in
   let integers a b combine =
@@ -113,22 +126,22 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
             | None -> ill_typed "refutable let")
           env bindings values
       in
-      eval functions env body
+      eval functions frame env body
   | If (condition, yes, no) ->
       let* condition = truth condition in
-      eval functions env (if condition then yes else no)
+      eval functions frame env (if condition then yes else no)
   | Match (scrutinee, cases) ->
-      let* value = eval functions env scrutinee in
+      let* value = eval functions frame env scrutinee in
       let rec choose = function
         | [] -> ill_typed "partial match"
         | ({ pattern; guard; body } : Expr.case) :: rest -> (
             match (bind pattern value env, guard) with
             | None, _ -> choose rest
-            | Some env, None -> eval functions env body
+            | Some env, None -> eval functions frame env body
             | Some env, Some guard -> (
-                let* holds = eval functions env guard in
+                let* holds = eval functions frame env guard in
                 match holds with
-                | Bool true -> eval functions env body
+                | Bool true -> eval functions frame env body
                 | Bool false -> choose rest
                 | Unit | Int _ | String _ | Opaque _ | List _ | Constructor _
                 | Tagged _ | Tuple _ | Record _ | Set _ | Map _ ->
@@ -146,7 +159,7 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
       | [ List a; List b ] -> Ok (Value.List (a @ b))
       | _ -> ill_typed "expected two lists")
   | Length list -> (
-      let* value = eval functions env list in
+      let* value = eval functions frame env list in
       match value with
       | List values ->
           Option.fold
@@ -162,14 +175,14 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
           List.fold_left
             (fun reached value ->
               let* reached = reached in
-              eval functions
+              eval functions frame
                 (Bindings.add item.id value
                    (Bindings.add accumulator.id reached env))
                 step)
             (Ok initial) items
       | _ -> ill_typed "expected a list")
   | Items collection -> (
-      let* value = eval functions env collection in
+      let* value = eval functions frame env collection in
       match value with
       | Set values -> Ok (Value.List values)
       | Map bindings ->
@@ -180,7 +193,7 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
                   bindings))
       | _ -> ill_typed "expected a map or set")
   | Collect list -> (
-      let* value = eval functions env list in
+      let* value = eval functions frame env list in
       match (value, expr.ty) with
       | List values, Collection { holds = Elements; _ } -> Ok (Value.Set values)
       | List items, Collection { holds = Bindings _; _ } ->
@@ -207,7 +220,7 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
           Ok (Value.Record (List.map replace fields))
       | _ -> ill_typed "expected a record")
   | Field (record, name) -> (
-      let* value = eval functions env record in
+      let* value = eval functions frame env record in
       match value with
       | Record fields -> Ok (List.assoc name fields)
       | Unit | Bool _ | Int _ | String _ | Opaque _ | List _ | Constructor _
@@ -216,7 +229,7 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
   | Add (site, a, b) -> arithmetic site Safe_int.add a b
   | Subtract (site, a, b) -> arithmetic site Safe_int.subtract a b
   | Negate operand -> (
-      let* value = eval functions env operand in
+      let* value = eval functions frame env operand in
       match value with
       | Int n -> Ok (Value.Int (Safe_int.negate n))
       | Unit | Bool _ | String _ | Opaque _ | List _ | Constructor _ | Tagged _
@@ -235,14 +248,17 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
   | Not operand -> Result.map (fun b -> Value.Bool (not b)) (truth operand)
   | And (a, b) ->
       let* a = truth a in
-      if a then eval functions env b else Ok (Value.Bool false)
+      if a then eval functions frame env b else Ok (Value.Bool false)
   | Or (a, b) ->
       let* a = truth a in
-      if a then Ok (Value.Bool true) else eval functions env b
+      if a then Ok (Value.Bool true) else eval functions frame env b
   | Call (id, arguments) ->
       let* values = siblings arguments in
-      call functions id values
+      enter functions frame id values
   | Assert (site, condition) ->
       let* condition = truth condition in
       if condition then Ok Value.Unit else Error (At site)
   | Fail site -> Error (At site)
+
+let call functions id arguments =
+  enter functions { cycle = None; depth = 0 } id arguments

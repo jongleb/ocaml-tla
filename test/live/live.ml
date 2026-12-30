@@ -431,6 +431,38 @@ let () =
           };
         checked
           {
+            title = "recursion without an end is inconclusive";
+            source =
+              "type t = { n : int }\n\
+               let init = { n = 0 }\n\
+               let rec odd n = even (n - 1) and even n = odd n\n\
+               let step s = if odd s.n then s else { n = 1 }\n\
+               let[@tla.invariant] low s = s.n < 2";
+            arguments = [];
+            code = 4;
+            says = [ "INCONCLUSIVE"; "more than 1000 nested calls of M." ];
+          };
+        checked
+          {
+            title = "deep recursion with a violation at the end";
+            source =
+              "type t = { items : int list; n : int }\n\
+               let init = { items = []; n = 0 }\n\
+               let fill s =\n\
+               let rec go kept n = if n = 0 then kept else go (n :: kept) (n - \
+               1) in\n\
+               { s with items = go [] 990 }\n\
+               let count s =\n\
+               let rec length = function [] -> 0 | _ :: rest -> 1 + length \
+               rest in\n\
+               { s with n = length s.items }\n\
+               let[@tla.invariant] few s = s.n < 990";
+            arguments = [];
+            code = 1;
+            says = [ "2  count"; "n = 990" ];
+          };
+        checked
+          {
             title = "a trace names the items its choices are for";
             source =
               "type t = { items : float list; n : int }\n\

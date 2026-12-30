@@ -16,10 +16,17 @@ let check world ~(init : Program.binding option) (unit : Compiled_unit.t) =
     | body -> (
         let id = "startup" in
         let func : Model.func =
-          { id; params = []; choices = []; body; span = body.span }
+          {
+            id;
+            params = [];
+            choices = [];
+            cycle = None;
+            body;
+            span = body.span;
+          }
         in
         match Eval.call (func :: Lowering.functions lowering) id [] with
-        | Ok _ | Error (At { kind = Range | Items; _ }) -> ()
+        | Ok _ | Error (At { kind = Range | Items | Depth; _ }) -> ()
         | Error (At { kind = Assertion; _ } | Unordered _) ->
             unsafe expression.exp_loc "an assertion fails")
   in

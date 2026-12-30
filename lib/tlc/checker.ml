@@ -94,6 +94,7 @@ let check settings (spec : Spec.t) =
         Child.run ~directory ~timeout:settings.timeout
           [
             "java";
+            "-Xss256m";
             "-XX:+UseParallelGC";
             "-Djava.io.tmpdir=" ^ directory;
             "-cp";

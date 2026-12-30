@@ -322,11 +322,25 @@ let unsupported =
          "module K = struct let one = 1 end\n\
           let keep s = let open K in { n = K.(s.n + one) - one }")
       [ "uses       M.K.one" ];
-    case "recursion" "[recursion]"
-      "let rec down n = if n = 0 then 0 else down (n - 1)\n\
-       let keep s = { n = down s.n }";
-    case "mutual recursion" "M.a -> M.b -> M.a"
-      "let rec a n = b n and b n = a n\nlet keep s = { n = a s.n }";
+    case "local recursion with a function" "[recursion]: go is recursive"
+      "let keep s = let rec go f n = if n = 0 then f n else go f (n - 1) in { \
+       n = go (fun n -> n) s.n }";
+    case "recursive values" "[recursion]: only functions"
+      "type 'a chain = Link of (unit -> 'a chain)\n\
+       let keep s = let rec loop = Link (fun () -> loop) in ignore loop; { n = \
+       s.n }";
+    case "an either in recursion" "in the recursive M.late"
+      "let rec late n = if (1. > 2.) [@tla.either] then n else late (n + 1)\n\
+       let keep s = { n = late s.n }";
+    case "an either in mutual recursion" "in the recursive M.early"
+      "let rec early n = if n > 3 then n else late n\n\
+       and late n = if (1. > 2.) [@tla.either] then n else early (n + 1)\n\
+       let keep s = { n = early s.n }";
+    case "a part of a failed recursion" "M.other -> M.b -> M.a"
+      "let rec a n = if n = 0 then 0 else b n + (print_int n; 0) and b n = a \
+       (n - 1)\n\
+       let keep s = { n = a s.n }\n\
+       let other s = { n = b s.n }";
     case "references" "[unsupported"
       "let keep s = let r = ref s.n in { n = !r }";
     case "partial match" "[partial_match]"
@@ -410,9 +424,6 @@ let unsupported =
       "let keep s = if true < false then s else { n = s.n }";
     case "partial application" "[unsupported_"
       "let add a b = a + b\nlet keep s = let f = add 1 in { n = f s.n }";
-    case "recursive local functions" "local recursive"
-      "let keep s = let rec f x = if x = 0 then 0 else f (x - 1) in { n = f \
-       s.n }";
     case "local functions as data" "[unsupported_"
       "let keep s = let f x = x in let _ = (f, 1) in { n = f s.n }";
     case "exceptions" "[unsupported_call]"

@@ -393,6 +393,35 @@ let ranking =
             (option string_of_int s.place));
     }
 
+let loops =
+  let open Semantics.Loops in
+  semantics "Loops"
+    {
+      Native.init;
+      actions =
+        [
+          ("count", count);
+          ("next", next);
+          ("undo", undo);
+          ("zigzag", zigzag);
+          ("twice", twice);
+          ("bound", bound);
+          ("guarded", guarded);
+        ];
+      steps = [ (property "Loops.near", near) ];
+      properties = [ (property "Loops.distinct", distinct) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ jobs = %s; ready = %s; total = %d; even = %b }"
+            (list
+               (fun (job : job) ->
+                 Printf.sprintf "{ id = %d; needs = %s }" job.id
+                   (list string_of_int job.needs))
+               s.jobs)
+            (list string_of_int s.ready)
+            s.total s.even);
+    }
+
 let patience =
   let open Semantics.Patience in
   let either name act =
@@ -765,6 +794,7 @@ let all =
     shelf;
     tallies;
     ranking;
+    loops;
     semantics "Ticket"
       Semantics.Ticket.
         {

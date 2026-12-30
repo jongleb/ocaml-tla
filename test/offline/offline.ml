@@ -582,6 +582,22 @@ let unsupported =
           [@@@tla.opaque: M.Span.t]\n\
           let keep s = if Span.zero = Span.zero then s else { n = s.n }")
       [ "compares values containing type M.Span.t" ];
+    accepts "coercing a visible type next to an opaque type"
+      (around
+         "module Span = struct type t = Ms of int let zero = Ms 0 end\n\
+          module Count : sig type t = private int val one : t end = struct \
+          type t = int let one = 1 end\n\
+          [@@@tla.opaque: M.Span.t]\n\
+          let keep s = let _ = Span.zero in { n = s.n - (Count.one :> int) + 1 \
+          }")
+      [ "action     keep"; "M.Span.t is opaque" ];
+    rejects "coercing an opaque type"
+      (around
+         "module Span : sig type t = private int val zero : t end = struct \
+          type t = int let zero = 0 end\n\
+          [@@@tla.opaque: M.Span.t]\n\
+          let keep s = { n = s.n + (Span.zero :> int) }")
+      [ "type coercions next to opaque types" ];
     rejects "an opaque type the model has not"
       (around "[@@@tla.opaque: M.Spam.t]\nlet keep s = { n = s.n }")
       [ "[unused_opaque]"; "M.Spam.t" ];

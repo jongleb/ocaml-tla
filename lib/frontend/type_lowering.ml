@@ -385,14 +385,34 @@ let rec arrows t =
   | _ -> { arguments = []; result = t }
 
 let instantiate ~scheme:schemes ~outer instance =
+  let rec fit bound (scheme : Types.type_expr) (ty : Ty.t) =
+    match (Types.get_desc scheme, ty) with
+    | (Tvar _ | Tunivar _), _ ->
+        let id = Types.get_id scheme in
+        if List.mem_assoc id bound then bound else (id, ty) :: bound
+    | Tconstr (path, parameters, _), _ -> (
+        match (Program.type_ schemes.scope path, parameters, ty) with
+        | Predefined "list", [ item ], List ty
+        | Predefined "option", [ item ], Option ty ->
+            fit bound item ty
+        | Predefined "result", [ ok; error ], Result types ->
+            fit (fit bound ok types.ok) error types.error
+        | _ -> bound)
+    | Ttuple _, Tuple types -> (
+        match Compat.tuple_type scheme with
+        | Some (Unlabeled parts) when List.compare_lengths parts types = 0 ->
+            List.fold_left2 fit bound parts types
+        | _ -> bound)
+    | _ -> bound
+  in
   let rec visit bound (scheme : Types.type_expr) (instance : Types.type_expr)
       from =
+    let by_type () =
+      Result.fold ~ok:(fit bound scheme)
+        ~error:(fun _ -> bound)
+        (lower outer { from with expression = instance })
+    in
     match (Types.get_desc scheme, Types.get_desc instance) with
-    | (Tvar _ | Tunivar _), _ -> (
-        let id = Types.get_id scheme in
-        match lower outer { from with expression = instance } with
-        | Ok ty when not (List.mem_assoc id bound) -> (id, ty) :: bound
-        | Ok _ | Error _ -> bound)
     | Tarrow (_, a, b, _), Tarrow (_, c, d, _) ->
         visit (visit bound a c from) b d from
     | Ttuple _, Ttuple _ -> (
@@ -417,7 +437,7 @@ let instantiate ~scheme:schemes ~outer instance =
             inside ()
         | Hidden a, Hidden b when String.equal a.hidden_key b.hidden_key ->
             inside ()
-        | _ -> bound)
+        | _ -> by_type ())
     | Tpoly (scheme, []), _ -> visit bound scheme instance from
     | Tvariant described, target -> (
         let { tags; extent } = row_of scheme described in
@@ -440,7 +460,7 @@ let instantiate ~scheme:schemes ~outer instance =
               bound tags
         | _ -> bound)
     | _, Tpoly (instance, []) -> visit bound scheme instance from
-    | _ -> bound
+    | _ -> by_type ()
   in
   visit [] schemes.expression instance.expression instance
 

@@ -242,7 +242,8 @@ model's file, and the report lists each such unit:
 
 The model's own file is still checked.
 
-Strings are opaque too: they can be written, matched and compared, and nothing else. A list
+Strings are nearly opaque too: they can be written, matched, compared, trimmed and put in
+upper or lower case, and nothing else. A list
 that grows without a limit gives endless states, so the check ends as inconclusive when the
 time runs out.
 

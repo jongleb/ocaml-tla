@@ -489,6 +489,29 @@ let raising =
             (list string_of_int s.path));
     }
 
+let spelled =
+  let open Semantics.Spelled in
+  semantics "Spelled"
+    {
+      Native.init;
+      actions =
+        [
+          ("trim", trim);
+          ("lower", lower);
+          ("upper", upper);
+          ("first", first);
+          ("small", small);
+          ("keep", keep);
+          ("back", back);
+        ];
+      steps = [];
+      properties = [ (property "Spelled.known", known) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ text = %S; shelf = %s }" s.text
+            (list (Printf.sprintf "%S") (Shelf.texts s.shelf)));
+    }
+
 let partial =
   let open Semantics.Partial in
   semantics "Partial"
@@ -892,6 +915,7 @@ let all =
     trees;
     raising;
     partial;
+    spelled;
     semantics "Ticket"
       Semantics.Ticket.
         {

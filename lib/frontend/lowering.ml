@@ -427,7 +427,22 @@ and translate t env (source : Typedtree.expression) : Expr.t =
       match extra with
       | Texp_constraint _ -> ()
       | Texp_coerce _ when Program.opaque_declared env.scope = [] -> ()
-      | Texp_coerce _ -> unsupported "type coercions next to opaque types are"
+      | Texp_coerce _ -> (
+          let coerced =
+            match source.exp_desc with
+            | Texp_ident (_, _, { val_type; _ }) -> Some val_type
+            | Texp_field (_, _, { lbl_arg; lbl_res; _ }) -> (
+                match Types.get_desc lbl_res with
+                | Tconstr (_, [], _) -> Some lbl_arg
+                | _ -> None)
+            | _ -> None
+          in
+          match Option.map (lower_type env location) coerced with
+          | Some original
+            when Ty.equal original (lower_type env location source.exp_type) ->
+              ()
+          | Some _ | None ->
+              unsupported "type coercions next to opaque types are")
       | Texp_poly _ | Texp_newtype _ -> unsupported "explicit polymorphism is")
     source.exp_extra;
   let type_of (expression : Typedtree.expression) =
@@ -1560,6 +1575,11 @@ and standard t env location ty name arguments : Expr.t =
       several [ a; b ] (function
         | [ ({ ty = Int | String; _ } as a); b ] -> ordered a b
         | _ -> unsupported "compare is supported on int and string only")
+  | "String.trim", [ a ] -> build (Spell (Trimmed, value a))
+  | "String.lowercase_ascii", [ a ] -> build (Spell (Lowercase, value a))
+  | "String.uppercase_ascii", [ a ] -> build (Spell (Uppercase, value a))
+  | "String.capitalize_ascii", [ a ] -> build (Spell (Capitalized, value a))
+  | "String.uncapitalize_ascii", [ a ] -> build (Spell (Uncapitalized, value a))
   | "List.find_map", [ f; list ] ->
       using ty f (fun f -> first (value list) (fun item -> f [ item ]))
   | "List.mapi", [ f; list ] ->

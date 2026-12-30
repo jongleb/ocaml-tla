@@ -23,6 +23,8 @@ type comparison =
   | Equal
   | Different
 
+type spelling = Trimmed | Lowercase | Uppercase | Capitalized | Uncapitalized
+
 type t = { desc : desc; ty : Ty.t; span : Span.t }
 
 and desc =
@@ -52,6 +54,7 @@ and desc =
   | Add of Site.t * t * t
   | Subtract of Site.t * t * t
   | Negate of t
+  | Spell of spelling * t
   | Compare of comparison * t * t
   | Not of t
   | And of t * t
@@ -62,3 +65,10 @@ and desc =
   | Fail of Site.t
 
 and case = { pattern : pattern; guard : t option; body : t }
+
+let spell = function
+  | Trimmed -> String.trim
+  | Lowercase -> String.lowercase_ascii
+  | Uppercase -> String.uppercase_ascii
+  | Capitalized -> String.capitalize_ascii
+  | Uncapitalized -> String.uncapitalize_ascii

@@ -257,6 +257,13 @@ and eval functions frame env (expr : Expr.t) : (Value.t, Fault.t) result =
       | Unit | Bool _ | String _ | Opaque _ | List _ | Constructor _ | Tagged _
       | Tuple _ | Record _ | Set _ | Map _ ->
           ill_typed "expected an integer")
+  | Spell (spelling, operand) -> (
+      let* value = eval functions frame env operand in
+      match value with
+      | String text -> Ok (Value.String (Expr.spell spelling text))
+      | Unit | Bool _ | Int _ | Opaque _ | List _ | Constructor _ | Tagged _
+      | Tuple _ | Record _ | Set _ | Map _ ->
+          ill_typed "expected a string")
   | Compare (Equal, a, b) ->
       let* values = siblings [ a; b ] in
       Ok (Value.Bool (List.nth values 0 = List.nth values 1))

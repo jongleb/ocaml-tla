@@ -40,6 +40,7 @@ let of_model (model : Model.t) =
   let range_faults = reserve "RangeFaults" in
   let rank = reserve "Rank" and depth = reserve "depth" in
   let ranked = ref [] and ordering = ref `Unused in
+  let spellings = ref [] in
   let init = reserve "Init" and next = reserve "Next" in
   let operators = Hashtbl.create 16 in
   let binders = Hashtbl.create 64 in
@@ -377,6 +378,18 @@ let of_model (model : Model.t) =
           siblings
             [ translate operand ]
             (fun values -> Pure (Prefix ("-", List.hd values)))
+      | Spell (spelling, operand) ->
+          let table =
+            match List.assoc_opt spelling !spellings with
+            | Some table -> table
+            | None ->
+                let table = reserve "Spell" in
+                spellings := (spelling, table) :: !spellings;
+                table
+          in
+          siblings
+            [ translate operand ]
+            (fun values -> Pure (At (Name table, List.hd values)))
       | Compare (comparison, a, b) ->
           let operator =
             match comparison with
@@ -640,31 +653,51 @@ let of_model (model : Model.t) =
             | Range | Items | Depth -> Some (Text site.tag)
             | Assertion | Raise -> None)
           model.sites));
+  let texts =
+    let given =
+      List.concat_map
+        (fun (action : Model.action) ->
+          List.concat_map
+            (fun (p : Model.parameter) ->
+              List.concat_map Value.strings p.domain)
+            action.parameters)
+        model.actions
+    in
+    let rec closed texts =
+      let spelled =
+        List.concat_map
+          (fun (spelling, _) -> List.map (Expr.spell spelling) texts)
+          !spellings
+      in
+      let wider = List.sort_uniq String.compare (spelled @ texts) in
+      if List.compare_lengths wider texts = 0 then texts else closed wider
+    in
+    closed (List.sort_uniq String.compare (given @ !ranked))
+  in
+  let tabulate name image ~otherwise =
+    let text value = Encoding.value (String value) in
+    define ppf name []
+      (Function
+         {
+           index = "v";
+           domain = Set (List.map text texts);
+           body =
+             List.fold_right
+               (fun (place, value) rest ->
+                 If (Infix ("=", v, text value), image place value, rest))
+               (List.mapi (fun place value -> (place, value)) texts)
+               otherwise;
+         })
+  in
   (match !ordering with
   | `Unused -> ()
-  | `Used ->
-      let given =
-        List.concat_map
-          (fun (action : Model.action) ->
-            List.concat_map
-              (fun (p : Model.parameter) ->
-                List.concat_map Value.strings p.domain)
-              action.parameters)
-          model.actions
-      in
-      let texts =
-        List.map
-          (fun text -> Encoding.value (String text))
-          (List.sort_uniq String.compare (given @ !ranked))
-      in
-      let body =
-        List.fold_right
-          (fun (place, text) rest ->
-            If (Infix ("=", Name "v", text), Integer place, rest))
-          (List.mapi (fun place text -> (place, text)) texts)
-          (Integer 0)
-      in
-      define ppf rank [] (Function { index = "v"; domain = Set texts; body }));
+  | `Used -> tabulate rank (fun place _ -> Integer place) ~otherwise:(Integer 0));
+  List.iter
+    (fun (spelling, table) ->
+      tabulate table
+        (fun _ value -> Encoding.value (String (Expr.spell spelling value)))
+        ~otherwise:v)
+    !spellings;
   let is_range x = Infix ("\\in", Item (x, 2), Name range_faults) in
   define ppf merge [ "a"; "b" ]
     (If

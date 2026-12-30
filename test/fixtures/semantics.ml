@@ -834,3 +834,40 @@ module Partial = struct
 
   let[@tla.invariant] short s = List.length s.path < 4
 end
+
+module Spelled = struct
+  module Shelf : sig
+    type t
+
+    val empty : t
+    val add : string -> t -> t
+    val texts : t -> string list
+  end = struct
+    type t = string list
+
+    let empty = []
+    let add text shelf = List.take 2 (text :: shelf)
+    let texts shelf = shelf
+  end
+
+  type t = { text : string; shelf : Shelf.t }
+
+  let init = { text = " aB\n"; shelf = Shelf.empty }
+  let trim s = { s with text = String.trim s.text }
+  let lower s = { s with text = String.lowercase_ascii s.text }
+  let upper s = { s with text = String.uppercase_ascii s.text }
+  let first s = { s with text = String.capitalize_ascii s.text }
+  let small s = { s with text = String.uncapitalize_ascii s.text }
+
+  let keep s =
+    if String.compare (String.trim s.text) "a" > 0 then
+      { s with shelf = Shelf.add s.text s.shelf }
+    else s
+
+  let back s = { init with shelf = s.shelf }
+
+  let[@tla.invariant] known s =
+    List.for_all
+      (fun text -> String.lowercase_ascii (String.trim text) = "ab")
+      (Shelf.texts s.shelf)
+end

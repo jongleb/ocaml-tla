@@ -461,6 +461,34 @@ let trees =
             (tree s.tree) (rose s.files) (menu s.menu) s.sum);
     }
 
+let raising =
+  let open Semantics.Raising in
+  semantics "Raising"
+    {
+      Native.init;
+      actions =
+        [
+          ("up", up);
+          ("down", down);
+          ("nested", nested);
+          ("again", again);
+          ("lookup", lookup);
+          ("standard", standard);
+          ("pop", pop);
+          ("asserted", asserted);
+          ("bounded", bounded);
+          ("maps", maps);
+          ("both", both);
+          ("guarded", guarded);
+        ];
+      steps = [];
+      properties = [ (property "Raising.small", small) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ n = %d; told = %S; path = %s }" s.n s.told
+            (list string_of_int s.path));
+    }
+
 let patience =
   let open Semantics.Patience in
   let either name act =
@@ -835,6 +863,7 @@ let all =
     ranking;
     loops;
     trees;
+    raising;
     semantics "Ticket"
       Semantics.Ticket.
         {

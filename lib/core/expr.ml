@@ -56,7 +56,8 @@ and desc =
   | And of t * t
   | Or of t * t
   | Call of string * t list
-  | Assert of Site.t * t
+  | Raise of Site.t * t
+  | Try of t * case list
   | Fail of Site.t
 
 and case = { pattern : pattern; guard : t option; body : t }

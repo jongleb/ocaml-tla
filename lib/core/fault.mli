@@ -1,5 +1,6 @@
 type t =
-  | At of Site.t
+  | At of Site.t  (** The model reaches a limit of its own. *)
+  | Raised of { site : Site.t; exception_ : Value.t }
   | Unordered of Site.t * Site.t
       (** Siblings fail differently and OCaml leaves their order open. *)
 

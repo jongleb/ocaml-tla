@@ -680,3 +680,116 @@ module Trees = struct
     let rec go = function a :: (b :: _ as rest) -> a < b && go rest | [] | [ _ ] -> true in
     go (keys s.tree)
 end
+
+module Raising = struct
+  module Counts = Map.Make (Int)
+
+  module Other = struct
+    exception Refused of int
+    exception Empty
+  end
+
+  exception Refused of { at : int; why : string }
+  exception Pair of int * string
+  exception Empty
+  exception Same = Other.Empty
+
+  type t = { n : int; told : string; path : int list }
+
+  let init = { n = 0; told = ""; path = [ 2; 1 ] }
+
+  let check n =
+    if n > 2 then raise (Pair (n, "big")) else if n < 0 then raise Empty else n
+
+  let refuse _ = raise Other.Empty
+  let guard n = if n = 2 then raise (Refused { at = n; why = "two" }) else n
+
+  let guarded s =
+    match guard s.n with
+    | n -> { s with n; told = "open" }
+    | exception Refused { at; why } when at = s.n -> { s with told = why }
+
+  let up s =
+    try { s with n = check (s.n + 1) } with
+    | Pair (n, why) when n = 3 -> { s with n = 0; told = why }
+    | Empty -> s
+
+  let down s =
+    match check (s.n - 1) with
+    | 0 -> { s with n = 0; told = "zero" }
+    | n -> { s with n }
+    | exception (Empty | Not_found) -> { s with told = "empty" }
+
+  let nested s =
+    try try { s with n = check (s.n + 5) } with Empty -> s
+    with Pair (_, told) -> (
+      try refuse s with Same -> { s with told } | Empty -> s)
+
+  let again s =
+    try try refuse 1 with Other.Refused n -> { s with n } | e -> raise e
+    with Other.Empty -> { s with told = "again" }
+
+  let rec find wanted = function
+    | [] -> raise Not_found
+    | (key, value) :: rest -> if key = wanted then value else find wanted rest
+
+  let lookup s =
+    let known = [ (0, "none"); (1, "one") ] in
+    {
+      s with
+      told = (try find s.n known with Not_found -> List.assoc 0 known);
+    }
+
+  let standard s =
+    let safely f =
+      try f ()
+      with Failure why | Invalid_argument why ->
+        if why = "hd" then 10 else if why = "nth" then 20 else 30
+    in
+    let n =
+      match s.path with
+      | [] -> safely (fun () -> List.hd s.path)
+      | _ -> safely (fun () -> List.nth s.path (s.n - 1))
+    in
+    {
+      s with
+      told =
+        (if n = 10 then "hd"
+         else if n = 20 then "nth"
+         else if n = 30 then "below"
+         else "found");
+    }
+
+  let pop s =
+    match List.tl s.path with
+    | path -> { s with path }
+    | exception Failure _ ->
+        { s with path = [ List.find (fun n -> n > 0) [ 0; 2 ]; 1 ] }
+
+  let asserted s =
+    try
+      assert (s.n < 2);
+      { s with told = "low" }
+    with Assert_failure _ -> { s with told = "high" }
+
+  let bounded s =
+    try
+      List.iter (fun n -> if n > s.n then raise_notrace Exit) s.path;
+      { s with told = "all" }
+    with Exit -> { s with told = "some" }
+
+  let maps s =
+    let counts = Counts.of_list (List.map (fun n -> (n, n - 1)) s.path) in
+    match Counts.find 2 counts with
+    | n -> { s with n }
+    | exception Not_found -> (
+        match Option.get (Counts.find_opt 1 counts) with
+        | n -> { s with n }
+        | exception Invalid_argument told -> { s with told })
+
+  let both s =
+    try { s with n = check (s.n + 9) + check (s.n + 9) }
+    with _ -> { s with told = "both" }
+
+  let[@tla.invariant] small s = try check s.n < 3 with Pair _ | Empty -> false
+end

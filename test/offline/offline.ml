@@ -12,18 +12,20 @@ let lowered (s : Subjects.t) =
           ?policy:s.policy s.module_name
       in
       let lowered = Lowered.explore model in
+      let compare_edges kind edges others =
+        List.iter
+          (fun (from, call, target) ->
+            if not (List.mem (from, call, target) others) then
+              Suite.fail "%s transition %s --%s--> %s" kind from call target)
+          edges
+      in
+      if native.edges <> lowered.edges then (
+        compare_edges "missing" native.edges lowered.edges;
+        compare_edges "extra" lowered.edges native.edges);
       if native.states <> lowered.states then
         Suite.fail "states differ: native %d, lowered %d"
           (List.length native.states)
           (List.length lowered.states);
-      if native.edges <> lowered.edges then
-        List.iter
-          (fun (from, call, target) ->
-            if not (List.mem (from, call, target) lowered.edges) then
-              Suite.fail "missing transition %s --%s--> %s" from call target)
-          native.edges;
-      if native.edges <> lowered.edges then
-        Suite.fail "extra lowered transitions";
       if native.ending <> lowered.ending then Suite.fail "endings differ")
 
 type expectation = {
@@ -358,13 +360,11 @@ let unsupported =
       "let keep s = match s.n = 0 with b when b -> s";
     case "unsupported code in a guard" "Stdlib.(*)"
       "let keep s = match s.n with n when n * 2 = 0 -> s | _ -> s";
-    case "or patterns over exceptions" "[unsupported_pattern]"
-      "let keep s = match s.n with 0 | exception Not_found -> s | _ -> s";
-    case "comparing floats" "compares values with a float inside"
+    case "comparing floats" "compares values containing type float"
       "let keep s = if Some 1.5 = Some 2. then s else { n = s.n }";
-    case "ordering floats" "compares values with a float inside"
+    case "ordering floats" "compares values containing type float"
       "let keep s = if 1.5 < 2. then s else { n = s.n }";
-    case "looking for floats" "compares values with a float inside"
+    case "looking for floats" "compares values containing type float"
       "let keep s = if List.mem 1.5 [ 2. ] then s else { n = s.n }";
     case "an either on a number" "(a > b)"
       "let keep s = if s.n > (0 [@tla.either]) then s else { n = s.n }";
@@ -405,17 +405,12 @@ let unsupported =
       "module Keys = Map.Make (String)\n\
        let keep s = if Keys.singleton \"a\" 1 = Keys.empty then s else { n = \
        s.n }";
-    case "a lookup that raises" "Stdlib.Map.Make.find is not supported"
-      "module Keys = Map.Make (Int)\n\
-       let keep s = { n = Keys.find s.n (Keys.singleton 0 0) }";
-    case "a computed position" "List.nth_opt needs a position"
-      "let keep s = if List.nth_opt [ 1 ] s.n = None then s else { n = s.n }";
     case "dropping items that are only equal to some order"
       "List.sort_uniq needs a plain compare"
       "let compare (a, _) (b, _) = Int.compare a b\n\
        let keep s = { n = List.length (List.sort_uniq compare [ (s.n, 1) ]) }";
-    case "other list functions" "Stdlib.List.nth"
-      "let keep s = { n = List.nth [ s.n ] 0 }";
+    case "other list functions" "Stdlib.List.combine"
+      "let keep s = { n = List.length (List.combine [ s.n ] [ 0 ]) }";
     case "optional arguments" "optional"
       "let f ?(by = 1) n = n + by\nlet keep s = { n = f s.n }";
     case "functions in data" "[unsupported_"
@@ -426,10 +421,23 @@ let unsupported =
       "let add a b = a + b\nlet keep s = let f = add 1 in { n = f s.n }";
     case "local functions as data" "[unsupported_"
       "let keep s = let f x = x in let _ = (f, 1) in { n = f s.n }";
-    case "exceptions" "[unsupported_call]"
-      "let keep s = if s.n = 0 then raise Exit else { n = s.n }";
-    case "handlers" "exception handlers"
-      "let keep s = try { n = s.n } with Not_found -> s";
+    case "local exceptions" "[unsupported_expression]"
+      "let keep s = let exception Stop in try raise Stop with Stop -> { n = \
+       s.n }";
+    case "comparing exceptions" "compares values containing type exn"
+      "let same a b = a = b\n\
+       let keep s = try { n = s.n } with e -> if same e (Failure \"x\") then s \
+       else s";
+    case "an exception at startup" "it raises Failure"
+      "let late : int = List.hd []\nlet keep s = { n = s.n + late }";
+    case "effect handlers" "effect handlers"
+      "let keep s = match s.n with n -> { n } | effect _, _ -> s";
+    rejects "a state that holds an exception"
+      "type t = Fine | Failed of exn\nlet init = Fine"
+      [ "[unsupported_state]"; "it holds a value of type exn" ];
+    rejects "an exception as a parameter"
+      (around "let keep s (_ : exn) = { n = s.n }")
+      [ "[unsupported_parameter]"; "an exception" ];
     case "literals out of range" "[literal_out_of_range]"
       "let keep s = { n = s.n + 1_000_001 }";
     case "physical equality" "Stdlib.(==)"
@@ -485,7 +493,7 @@ let unsupported =
        let init = Leaf\n\
        let grow (s : t) = Node (s, 1.)\n\
        let[@tla.invariant] bare s = s = Node (Leaf, 1.)"
-      [ "compares values with a float inside" ];
+      [ "compares values containing type float" ];
     rejects "a state type with a parameter"
       "type 'a t = Box of 'a\nlet init = Box 1"
       [ "[unsupported_state]"; "needs type arguments" ];
@@ -573,7 +581,7 @@ let unsupported =
           end\n\
           [@@@tla.opaque: M.Span.t]\n\
           let keep s = if Span.zero = Span.zero then s else { n = s.n }")
-      [ "compares values with a M.Span.t inside" ];
+      [ "compares values containing type M.Span.t" ];
     rejects "an opaque type the model has not"
       (around "[@@@tla.opaque: M.Spam.t]\nlet keep s = { n = s.n }")
       [ "[unused_opaque]"; "M.Spam.t" ];

@@ -4,6 +4,7 @@ type t =
   | Int
   | String  (** Opaque: compared only. *)
   | Float  (** Opaque: never looked at. *)
+  | Exception  (** Open: any module can add constructors. *)
   | Opaque of opaque
   | List of t
   | Variant of variant  (** Every constructor is constant. *)
@@ -60,6 +61,7 @@ type source = Integers | Strings | Lists | Recursion | Hidden
 
 val equal : t -> t -> bool
 val key : t -> string
+val exception_name : string
 val option_name : string
 val option_cases : t -> case list
 val row_name : string
@@ -79,7 +81,9 @@ val enumerate : values:(source -> Value.t list) -> t -> Value.t list
 (** Endless when [sources] has [Recursion]. *)
 
 val hidden_part : t -> string option
-(** The first [Float] or [Opaque] type inside, by name. *)
+(** The first [Float], [Exception] or [Opaque] type inside, by name. *)
+
+val exception_part : t -> string option
 
 val collection_part : t -> string option
 (** The first map or set inside, by name. *)

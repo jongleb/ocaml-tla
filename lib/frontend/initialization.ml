@@ -26,9 +26,14 @@ let check world ~(init : Program.binding option) (unit : Compiled_unit.t) =
           }
         in
         match Eval.call (func :: Lowering.functions lowering) id [] with
-        | Ok _ | Error (At { kind = Range | Items | Depth; _ }) -> ()
-        | Error (At { kind = Assertion; _ } | Unordered _) ->
-            unsafe expression.exp_loc "an assertion fails")
+        | Ok _ | Error (At _) -> ()
+        | Error (Raised { site = { kind = Assertion; _ }; _ }) ->
+            unsafe expression.exp_loc "an assertion fails"
+        | Error (Raised { exception_; _ }) ->
+            unsafe expression.exp_loc ("it raises " ^ Value.to_ocaml exception_)
+        | Error (Unordered _) ->
+            unsafe expression.exp_loc
+              "it fails in a way that depends on evaluation order")
   in
   let rec expression (source : Typedtree.expression) =
     match source.exp_desc with

@@ -228,9 +228,7 @@ let check selection backend =
           match verdict with
           | Completed -> report ~run Ok []
           | Found ({ finding = Property_violated _; _ } as witness)
-          | Found
-              ({ finding = Evaluation_failed (At { kind = Assertion; _ }); _ }
-               as witness) ->
+          | Found ({ finding = Evaluation_failed (Raised _); _ } as witness) ->
               report ~run ~witness Violation []
           | Found ({ finding = Evaluation_failed _; _ } as witness) ->
               report ~run ~witness Inconclusive []

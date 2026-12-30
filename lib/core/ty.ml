@@ -4,6 +4,7 @@ type t =
   | Int
   | String
   | Float
+  | Exception
   | Opaque of opaque
   | List of t
   | Variant of variant
@@ -51,7 +52,13 @@ type source = Integers | Strings | Lists | Recursion | Hidden
 
 let rec equal a b =
   match (a, b) with
-  | Unit, Unit | Bool, Bool | Int, Int | String, String | Float, Float -> true
+  | Unit, Unit
+  | Bool, Bool
+  | Int, Int
+  | String, String
+  | Float, Float
+  | Exception, Exception ->
+      true
   | Opaque a, Opaque b -> String.equal a.opaque_key b.opaque_key
   | List a, List b -> equal a b
   | Variant a, Variant b -> String.equal a.variant_key b.variant_key
@@ -73,11 +80,13 @@ let rec equal a b =
       | Elements, Elements -> true
       | Bindings a, Bindings b -> equal a b
       | (Elements | Bindings _), _ -> false)
-  | ( ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _
-      | Sum _ | Option _ | Result _ | Row _ | Record _ | Tuple _ | Collection _
-        ),
+  | ( ( Unit | Bool | Int | String | Float | Exception | Opaque _ | List _
+      | Variant _ | Sum _ | Option _ | Result _ | Row _ | Record _ | Tuple _
+      | Collection _ ),
       _ ) ->
       false
+
+let exception_name = "exn"
 
 let rec key = function
   | Unit -> "unit"
@@ -85,6 +94,7 @@ let rec key = function
   | Int -> "int"
   | String -> "string"
   | Float -> "float"
+  | Exception -> exception_name
   | Opaque { opaque_key; _ } -> opaque_key
   | Variant { variant_key; _ } -> variant_key
   | Sum { sum_key; _ } -> sum_key
@@ -126,6 +136,7 @@ let rec to_string = function
   | Int -> "int"
   | String -> "string"
   | Float -> "float"
+  | Exception -> exception_name
   | Opaque { opaque_name; _ } -> opaque_name
   | Variant { variant_name; _ } -> variant_name
   | Sum { sum_name; _ } -> sum_name
@@ -146,12 +157,13 @@ let rec to_string = function
 
 and component = function
   | Tuple _ as ty -> "(" ^ to_string ty ^ ")"
-  | ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _ | Sum _
-    | Option _ | Result _ | Row _ | Record _ | Collection _ ) as ty ->
+  | ( Unit | Bool | Int | String | Float | Exception | Opaque _ | List _
+    | Variant _ | Sum _ | Option _ | Result _ | Row _ | Record _ | Collection _
+      ) as ty ->
       to_string ty
 
 let children = function
-  | Unit | Bool | Int | String | Variant _ | Float | Opaque _
+  | Unit | Bool | Int | String | Variant _ | Float | Exception | Opaque _
   | Collection { holds = Elements; _ } ->
       []
   | List ty | Option ty | Collection { holds = Bindings ty; _ } -> [ ty ]
@@ -169,7 +181,7 @@ let sources ty =
     | _, Some `Closed -> []
     | Int, None -> [ Integers ]
     | String, None -> [ Strings ]
-    | (Float | Opaque _), None -> [ Hidden ]
+    | (Float | Exception | Opaque _), None -> [ Hidden ]
     | Collection _, None -> [ Lists ]
     | List _, None -> Lists :: inside ty
     | ( ( Unit | Bool | Variant _ | Sum _ | Option _ | Result _ | Row _
@@ -191,7 +203,7 @@ let rec size ~count = function
   | Bool -> 2
   | Int -> count Integers
   | String -> count Strings
-  | Float | Opaque _ -> count Hidden
+  | Float | Exception | Opaque _ -> count Hidden
   | List _ | Collection _ -> count Lists
   | Variant { constructors = _, rest; _ } -> 1 + List.length rest
   | Sum { cases = (lazy (first, rest)); _ } | Row (first, rest) ->
@@ -215,7 +227,7 @@ let rec enumerate ~values = function
   | Bool -> [ Value.Bool false; Value.Bool true ]
   | Int -> values Integers
   | String -> values Strings
-  | Float | Opaque _ -> values Hidden
+  | Float | Exception | Opaque _ -> values Hidden
   | List _ | Collection _ -> values Lists
   | Variant { variant_name; constructors = first, rest; _ } ->
       List.map
@@ -263,11 +275,15 @@ let part found ty =
 
 let hidden_part ty =
   part
-    (function (Float | Opaque _) as ty -> Some (to_string ty) | _ -> None)
+    (function
+      | (Float | Exception | Opaque _) as ty -> Some (to_string ty) | _ -> None)
     ty
 
 let collection_part ty =
   part (function Collection _ as ty -> Some (to_string ty) | _ -> None) ty
+
+let exception_part ty =
+  part (function Exception as ty -> Some (to_string ty) | _ -> None) ty
 
 let key_type = function Integer_keys -> Int | String_keys -> String
 

@@ -35,6 +35,7 @@ let of_model (model : Model.t) =
   let reserve text = Names.fresh names text in
   let state = reserve "s" and fault = reserve "fault" in
   let ok = reserve "Ok" and failed = reserve "Fault" in
+  let raised = reserve "Raised" in
   let ranged = reserve "InRange" and merge = reserve "Merge" in
   let range_faults = reserve "RangeFaults" in
   let rank = reserve "Rank" and depth = reserve "depth" in
@@ -51,6 +52,7 @@ let of_model (model : Model.t) =
         name
   in
   let succeeded result = Infix ("=", Item (result, 1), Text "ok") in
+  let is_raised result = Infix ("=", Item (result, 1), Text "raise") in
   let as_checked = function
     | Checked code -> code
     | Pure value -> Apply (ok, [ value ])
@@ -113,8 +115,9 @@ let of_model (model : Model.t) =
   let record_field (expr : Expr.t) name =
     match expr.ty with
     | Record record -> field_name record name
-    | Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _ | Sum _
-    | Option _ | Result _ | Row _ | Tuple _ | Collection _ ->
+    | Unit | Bool | Int | String | Float | Exception | Opaque _ | List _
+    | Variant _ | Sum _ | Option _ | Result _ | Row _ | Tuple _ | Collection _
+      ->
         Names.sanitize name
   in
   let conjunction a b = Infix ("/\\", a, b) in
@@ -190,7 +193,42 @@ let of_model (model : Model.t) =
       )
   in
   let translate_in cycle =
-    let rec translate (expr : Expr.t) =
+    let rec choose value cases ~otherwise =
+      match ((cases : Expr.case list), otherwise) with
+      | [], `Unreachable -> Pure (Text "unreachable")
+      | [], `Give result -> Checked result
+      | { pattern; guard; body } :: rest, _ -> (
+          let matches = tests pattern value in
+          let inside code = binding (bound pattern value) code in
+          let either_way others =
+            branches
+              (inside
+                 (siblings
+                    (List.map translate (Option.to_list guard))
+                    (fun holds ->
+                      branches (translate body) others (fun yes no ->
+                          If (all_of holds, yes, no)))))
+              others
+              (fun yes no ->
+                match matches with
+                | [] -> yes
+                | _ -> If (all_of matches, yes, no))
+          in
+          match (guard, matches, rest, otherwise) with
+          | None, [], _, _ | None, _, [], `Unreachable ->
+              inside (translate body)
+          | None, _, _, _ ->
+              branches
+                (inside (translate body))
+                (choose value rest ~otherwise)
+                (fun yes no -> If (all_of matches, yes, no))
+          | Some _, _, _, _ -> (
+              let name = reserve "rest" in
+              let define code body = binding [ (name, code) ] body in
+              match choose value rest ~otherwise with
+              | Pure code -> define code (either_way (Pure (Name name)))
+              | Checked code -> define code (either_way (Checked (Name name)))))
+    and translate (expr : Expr.t) =
       match expr.desc with
       | Constant value ->
           ranked := Value.strings value @ !ranked;
@@ -228,44 +266,21 @@ let of_model (model : Model.t) =
             [ translate scrutinee ]
             (fun values ->
               named "m" (List.hd values) (fun value ->
-                  let rec choose = function
-                    | [] -> Pure (Text "unreachable")
-                    | ({ pattern; guard; body } : Expr.case) :: rest -> (
-                        let matches = tests pattern value in
-                        let inside code = binding (bound pattern value) code in
-                        let either_way others =
-                          branches
-                            (inside
-                               (siblings
-                                  (List.map translate (Option.to_list guard))
-                                  (fun holds ->
-                                    branches (translate body) others
-                                      (fun yes no -> If (all_of holds, yes, no)))))
-                            others
-                            (fun yes no ->
-                              match matches with
-                              | [] -> yes
-                              | _ -> If (all_of matches, yes, no))
-                        in
-                        match (guard, matches, rest) with
-                        | None, [], _ | None, _, [] -> inside (translate body)
-                        | None, _, _ ->
-                            branches
-                              (inside (translate body))
-                              (choose rest)
-                              (fun yes no -> If (all_of matches, yes, no))
-                        | Some _, _, _ -> (
-                            let name = reserve "rest" in
-                            let define code body =
-                              binding [ (name, code) ] body
-                            in
-                            match choose rest with
-                            | Pure code ->
-                                define code (either_way (Pure (Name name)))
-                            | Checked code ->
-                                define code (either_way (Checked (Name name)))))
-                  in
-                  choose cases))
+                  choose value cases ~otherwise:`Unreachable))
+      | Raise (site, exception_) ->
+          siblings
+            [ translate exception_ ]
+            (fun values -> Checked (Apply (raised, Text site.tag :: values)))
+      | Try (body, cases) -> (
+          match translate body with
+          | Pure body -> Pure body
+          | Checked body ->
+              named "r" body (fun result ->
+                  branches
+                    (choose (Item (result, 3)) cases ~otherwise:(`Give result))
+                    (Checked result)
+                    (fun handled result ->
+                      If (is_raised result, handled, result))))
       | Construct { type_name; name; arguments } ->
           siblings (List.map translate arguments) (fun values ->
               Pure (Sequence (Text (Encoding.tag ~type_name name) :: values)))
@@ -400,15 +415,6 @@ let of_model (model : Model.t) =
               match operator.totality with
               | Total -> Pure call
               | Partial -> Checked call)
-      | Assert (site, condition) ->
-          siblings
-            [ translate condition ]
-            (fun values ->
-              Checked
-                (If
-                   ( List.hd values,
-                     Apply (ok, [ Encoding.value Unit ]),
-                     Apply (failed, [ Text site.tag ]) )))
       | Fail site -> Checked (Apply (failed, [ Text site.tag ]))
     and infix operator a b body =
       siblings
@@ -609,6 +615,7 @@ let of_model (model : Model.t) =
   let a = Name "a" and b = Name "b" and v = Name "v" in
   define ppf ok [ "v" ] (Sequence [ Text "ok"; v ]);
   define ppf failed [ "v" ] (Sequence [ Text "fault"; v ]);
+  define ppf raised [ "a"; "v" ] (Sequence [ Text "raise"; a; v ]);
   define ppf ranged [ "v" ]
     (conjunction
        (Infix (">=", v, Integer Safe_int.minimum))
@@ -619,7 +626,7 @@ let of_model (model : Model.t) =
           (fun (site : Site.t) ->
             match site.kind with
             | Range | Items | Depth -> Some (Text site.tag)
-            | Assertion -> None)
+            | Assertion | Raise -> None)
           model.sites));
   (match !ordering with
   | `Unused -> ()
@@ -657,7 +664,15 @@ let of_model (model : Model.t) =
              If
                ( conjunction (is_range a) (is_range b),
                  a,
-                 Apply (failed, [ Text Fault.unordered_tag ]) ) ) ));
+                 If
+                   ( all_of
+                       [
+                         is_raised a;
+                         is_raised b;
+                         Infix ("=", Item (a, 3), Item (b, 3));
+                       ],
+                     a,
+                     Apply (failed, [ Text Fault.unordered_tag ]) ) ) ) ));
   Format.pp_print_flush ppf ();
   let cfg =
     String.concat ""
@@ -724,7 +739,7 @@ let of_model (model : Model.t) =
             [ ("items", type_map (Ty.item collection)) ]
       | Opaque { opaque_name; _ } ->
           `Assoc [ ("kind", text "opaque"); ("name", text opaque_name) ]
-      | Unit | Bool | Int | String | Float ->
+      | Unit | Bool | Int | String | Float | Exception ->
           `Assoc [ ("kind", text (Ty.to_string ty)) ]
       | Tuple types ->
           `Assoc
@@ -810,6 +825,7 @@ let of_model (model : Model.t) =
               text
                 (match site.kind with
                 | Assertion -> "assertion"
+                | Raise -> "exception"
                 | Range -> "range"
                 | Items -> "items"
                 | Depth -> "depth") );

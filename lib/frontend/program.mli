@@ -51,6 +51,12 @@ type type_target =
   | Collected of collection
   | Unknown_type of string
 
+type exception_ = private {
+  exception_name : string;  (** Different for every exception of the world. *)
+  inline : (Types.label_declaration list * scope) option;
+      (** Its inline record. *)
+}
+
 type view = private {
   label : string;
   signature : Types.signature;
@@ -70,6 +76,7 @@ val unit_view : t -> view
 val submodule : view -> string -> view option
 val marked_modules : t -> string list list
 val value : scope -> Path.t -> value
+val exception_ : scope -> Path.t -> (exception_, string) result
 val exported_value : view -> string -> value
 val type_ : scope -> Path.t -> type_target
 val implementation_type : view -> string -> type_target

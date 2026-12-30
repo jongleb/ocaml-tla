@@ -249,6 +249,7 @@ let site t env kind location : Site.t =
   let label =
     match (kind : Site.kind) with
     | Assertion -> "assert"
+    | Raise -> "raise"
     | Range -> "range"
     | Items -> "items"
     | Depth -> "depth"
@@ -279,6 +280,17 @@ let within_opaque (binding : Program.binding) (ty : Ty.t) =
            (Program.unit_of binding.owner : Compiled_unit.t).name ->
       `Hidden
   | _ -> `Visible
+
+let exception_name env location path =
+  match Program.exception_ env.scope path with
+  | Ok { exception_name; _ } -> exception_name
+  | Error reason ->
+      fail env location "unresolved_value" (Path.name path ^ ": " ^ reason)
+
+let polymorphic_result env (source : Typedtree.expression) =
+  Result.value ~default:Ty.Unit
+    (Type_lowering.lower env.instance
+       { scope = env.scope; expression = source.exp_type })
 
 let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
   let unsupported what =
@@ -327,6 +339,11 @@ let rec pattern t env (source : Typedtree.pattern) : env * Expr.pattern =
       tagged Ty.option_name cstr_name patterns
   | None, Tpat_construct (_, { cstr_name; _ }, patterns, None), Result _ ->
       tagged Ty.result_name cstr_name patterns
+  | ( None,
+      Tpat_construct
+        (_, { cstr_tag = Cstr_extension (path, _); _ }, patterns, None),
+      Exception ) ->
+      tagged Ty.exception_name (exception_name env source.pat_loc path) patterns
   | None, Tpat_variant (tag, payload, _), Row _ ->
       tagged Ty.row_name (Ty.row_case tag []).case_name (Option.to_list payload)
   | None, Tpat_construct (_, _, [], None), List _ -> (env, Empty_list)
@@ -545,29 +562,76 @@ and translate t env (source : Typedtree.expression) : Expr.t =
              descend yes,
              Option.fold ~none:otherwise ~some:(fun no () -> descend no) no ()
            ))
-  | Texp_match (scrutinee, sources, [], partial) ->
-      let scrutinee = descend scrutinee in
-      build (Match (scrutinee, cases sources partial))
-  | Texp_match (_, _, _ :: _, _) -> unsupported "effect handlers are"
+  | Texp_match (scrutinee, sources, [], partial) -> (
+      let value = descend scrutinee in
+      let halves (source : Typedtree.computation Typedtree.case) =
+        let values, exceptions = Typedtree.split_pattern source.c_lhs in
+        let half c_lhs : Typedtree.value Typedtree.case =
+          { source with c_lhs }
+        in
+        (Option.map half values, Option.map half exceptions)
+      in
+      let values, exceptions = List.split (List.map halves sources) in
+      let values = cases (List.filter_map Fun.id values) partial in
+      match List.filter_map Fun.id exceptions with
+      | [] -> build (Match (value, values))
+      | exceptions ->
+          let ty = type_of source in
+          let settled : Ty.t = Result { ok = value.ty; error = ty } in
+          let make ty desc : Expr.t = { desc; ty; span = value.span } in
+          let settle name (content : Expr.t) =
+            make settled
+              (Construct
+                 { type_name = Ty.result_name; name; arguments = [ content ] })
+          in
+          let wanted name pattern : Expr.pattern =
+            Tagged { type_name = Ty.result_name; name; arguments = [ pattern ] }
+          in
+          let handled =
+            List.map
+              (fun source ->
+                let ({ body; _ } as handler : Expr.case) = case t env source in
+                { handler with body = settle "Error" body })
+              exceptions
+          in
+          let answer = fresh t "answer" in
+          build
+            (Match
+               ( make settled (Try (settle "Ok" value, handled)),
+                 List.map
+                   (fun (case : Expr.case) ->
+                     { case with pattern = wanted "Ok" case.pattern })
+                   values
+                 @ [
+                     {
+                       pattern = wanted "Error" (Bind answer);
+                       guard = None;
+                       body = make ty (Variable answer);
+                     };
+                   ] )))
+  | Texp_match (_, _, _ :: _, _) | Texp_try (_, _, _ :: _) ->
+      unsupported "effect handlers are"
+  | Texp_try (body, handlers, []) ->
+      build (Try (descend body, List.map (case t env) handlers))
   | Texp_tuple _ -> (
       match Compat.tuple_expression source with
       | Some (Unlabeled components) ->
           build (Tuple (List.map descend components))
       | Some (Labeled _) | None -> unsupported "labeled tuples are")
-  | Texp_construct (_, { cstr_name = name; _ }, arguments) -> (
+  | Texp_construct (_, { cstr_name = name; cstr_tag; _ }, arguments) -> (
       let construct type_name =
         build
           (Construct { type_name; name; arguments = List.map descend arguments })
       in
-      match type_of source with
-      | Unit -> build (Constant Unit)
-      | Bool -> build (Constant (Bool (String.equal name "true")))
-      | Variant { variant_name; _ } ->
+      match (type_of source, cstr_tag) with
+      | Unit, _ -> build (Constant Unit)
+      | Bool, _ -> build (Constant (Bool (String.equal name "true")))
+      | Variant { variant_name; _ }, _ ->
           build (Constant (Constructor { type_name = variant_name; name }))
-      | Sum { sum_name; _ } -> construct sum_name
-      | Option _ -> construct Ty.option_name
-      | Result _ -> construct Ty.result_name
-      | List _ -> (
+      | Sum { sum_name; _ }, _ -> construct sum_name
+      | Option _, _ -> construct Ty.option_name
+      | Result _, _ -> construct Ty.result_name
+      | List _, _ -> (
           match List.map descend arguments with
           | [] -> build (Constant (List []))
           | [ head; { desc = Constant (List []); _ } ] -> build (List [ head ])
@@ -575,9 +639,19 @@ and translate t env (source : Typedtree.expression) : Expr.t =
           | [ head; tail ] ->
               build (Append ({ tail with desc = List [ head ] }, tail))
           | _ -> unsupported "this constructor is")
-      | Opaque { opaque_name; _ } ->
+      | Opaque { opaque_name; _ }, _ ->
           unsupported ("building the opaque " ^ opaque_name ^ " is")
-      | Int | String | Float | Record _ | Row _ | Tuple _ | Collection _ ->
+      | Exception, Cstr_extension (path, _) ->
+          build
+            (Construct
+               {
+                 type_name = Ty.exception_name;
+                 name = exception_name env location path;
+                 arguments = List.map descend arguments;
+               })
+      | ( ( Int | String | Float | Exception | Record _ | Row _ | Tuple _
+          | Collection _ ),
+          _ ) ->
           unsupported "this constructor is")
   | Texp_variant (tag, payload) ->
       build
@@ -614,19 +688,38 @@ and translate t env (source : Typedtree.expression) : Expr.t =
       | Disabled ->
           fail env location "assertions_disabled"
             "this unit was compiled with -noassert, so the assertion never runs");
+      let failure ty : Expr.t =
+        let make ty desc : Expr.t = { desc; ty; span = Reject.span location } in
+        let start = location.loc_start in
+        let number n = make Ty.Int (Constant (Int (literal env location n))) in
+        let place =
+          make
+            (Tuple [ String; Int; Int ])
+            (Tuple
+               [
+                 make Ty.String (Constant (String start.pos_fname));
+                 number start.pos_lnum;
+                 number (start.pos_cnum - start.pos_bol);
+               ])
+        in
+        make ty
+          (Raise
+             ( site t env Assertion location,
+               make Ty.Exception
+                 (Construct
+                    {
+                      type_name = Ty.exception_name;
+                      name = "Assert_failure";
+                      arguments = [ place ];
+                    }) ))
+      in
       match condition.exp_desc with
       | Texp_construct (_, { cstr_name = "false"; _ }, []) ->
-          {
-            desc = Fail (site t env Assertion location);
-            ty =
-              Result.value ~default:Ty.Unit
-                (Type_lowering.lower env.instance
-                   { scope = env.scope; expression = source.exp_type });
-            span = Reject.span location;
-          }
+          failure (polymorphic_result env source)
       | _ ->
           let condition = descend condition in
-          build (Assert (site t env Assertion location, condition)))
+          build
+            (If (condition, build (Constant Unit), failure (type_of source))))
   | Texp_apply _ -> (
       match Compat.application source with
       | Some (callee, arguments) -> apply t env source callee arguments
@@ -635,7 +728,6 @@ and translate t env (source : Typedtree.expression) : Expr.t =
   | Texp_setfield _ -> unsupported "mutation is"
   | Texp_array _ -> unsupported "arrays are"
   | Texp_while _ | Texp_for _ -> unsupported "loops are"
-  | Texp_try _ -> unsupported "exception handlers are"
   | Texp_lazy _ -> unsupported "lazy values are"
   | Texp_pack _ -> unsupported "first-class modules are"
   | Texp_letop { let_; ands; param; body; partial } ->
@@ -706,9 +798,7 @@ and case : type k. t -> env -> k Typedtree.case -> Expr.case =
    fun env source ->
     match source.pat_desc with
     | Tpat_value value -> pattern t env (value :> Typedtree.pattern)
-    | Tpat_exception _ ->
-        fail env source.pat_loc "unsupported_pattern"
-          "exception patterns are not supported"
+    | Tpat_exception inner -> pattern t env inner
     | Tpat_or (first, second, _) ->
         let env, first = value_pattern env first in
         let env, second = value_pattern env second in
@@ -746,7 +836,20 @@ and apply t env source callee arguments =
               "optional arguments are not supported")
       arguments
   in
-  let ty = lower_type env location source.exp_type in
+  let raises =
+    match callee.exp_desc with
+    | Texp_ident (path, _, _) -> (
+        match Program.value env.scope path with
+        | Standard ("raise" | "raise_notrace" | "failwith" | "invalid_arg") ->
+            `Always
+        | Standard _ | Binding _ | Unresolved _ -> `Maybe)
+    | _ -> `Maybe
+  in
+  let ty =
+    match raises with
+    | `Always -> polymorphic_result env source
+    | `Maybe -> lower_type env location source.exp_type
+  in
   call t env location ty callee arguments
 
 and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
@@ -1240,7 +1343,7 @@ and standard t env location ty name arguments : Expr.t =
         Option.iter
           (fun name ->
             unsupported
-              (Printf.sprintf "this compares values with a %s inside%s" name
+              (Printf.sprintf "this compares values containing type %s%s" name
                  explain))
           (part a.Expr.ty)
     in
@@ -1403,6 +1506,22 @@ and standard t env location ty name arguments : Expr.t =
   let every test list =
     fold list (truth true) (fun reached item -> conjunction reached (test item))
   in
+  let text content = make Ty.String (Constant (String content)) in
+  let raising ty name arguments =
+    make ty
+      (Raise
+         ( site t env Raise location,
+           make Ty.Exception
+             (Construct { type_name = Ty.exception_name; name; arguments }) ))
+  in
+  let or_raise option ~otherwise:(name, messages) =
+    on_option option
+      ~none:(raising (content option) name (List.map text messages))
+      ~some:Fun.id
+  in
+  let found total ~otherwise =
+    or_raise (standard t env location (Ty.Option ty) total arguments) ~otherwise
+  in
   match (name, arguments) with
   | "+", [ a; b ] ->
       both a b (fun a b -> build (Add (site t env Range location, a, b)))
@@ -1455,15 +1574,61 @@ and standard t env location ty name arguments : Expr.t =
           several [ list ] (function
             | [ list ] -> split (fun item -> f [ item ]) list
             | _ -> unsupported "this call is not supported"))
-  | "List.nth_opt", [ list; position ] -> (
-      match value position with
-      | { desc = Constant (Int n); _ } as wanted when (n :> int) >= 0 ->
-          numbered (value list) (none ty) (fun index reached item ->
-              branch (equal index wanted) (some item) reached)
-      | _ ->
-          unsupported
-            "List.nth_opt needs a position written as a number, since a \
-             negative one raises")
+  | "List.nth_opt", [ list; position ] ->
+      several [ list; position ] (function
+        | [ list; position ] ->
+            let found =
+              numbered list (none ty) (fun index reached item ->
+                  branch (equal index position) (some item) reached)
+            in
+            branch
+              (holds Less position (integer 0))
+              (raising ty "Invalid_argument" [ text "List.nth" ])
+              found
+        | _ -> unsupported "this call is not supported")
+  | "List.nth", _ -> found "List.nth_opt" ~otherwise:("Failure", [ "nth" ])
+  | "List.find", _ -> found "List.find_opt" ~otherwise:("Not_found", [])
+  | "List.assoc", _ -> found "List.assoc_opt" ~otherwise:("Not_found", [])
+  | "Map.Make.find", _ -> found "Map.Make.find_opt" ~otherwise:("Not_found", [])
+  | ("Map.Make.min_binding" | "Map.Make.max_binding"), _
+  | ("Set.Make.min_elt" | "Set.Make.max_elt"), _ ->
+      found (name ^ "_opt") ~otherwise:("Not_found", [])
+  | "List.hd", [ list ] ->
+      or_raise
+        (search (Ty.Option ty) (value list) some)
+        ~otherwise:("Failure", [ "hd" ])
+  | "List.tl", [ list ] ->
+      let rest = fresh t "rest" in
+      build
+        (Match
+           ( value list,
+             [
+               {
+                 pattern = Cons (Wildcard, Bind rest);
+                 guard = None;
+                 body = variable rest ty;
+               };
+               {
+                 pattern = Wildcard;
+                 guard = None;
+                 body = raising ty "Failure" [ text "tl" ];
+               };
+             ] ))
+  | "Option.get", [ option ] ->
+      or_raise (value option)
+        ~otherwise:("Invalid_argument", [ "option is None" ])
+  | "Result.get_ok", [ result ] ->
+      on_result (value result) ~ok:Fun.id ~error:(fun _ ->
+          raising ty "Invalid_argument" [ text "result is Error _" ])
+  | "Result.get_error", [ result ] ->
+      on_result (value result)
+        ~ok:(fun _ -> raising ty "Invalid_argument" [ text "result is Ok _" ])
+        ~error:Fun.id
+  | ("raise" | "raise_notrace"), [ raised ] ->
+      build (Raise (site t env Raise location, value raised))
+  | "failwith", [ message ] -> raising ty "Failure" [ value message ]
+  | "invalid_arg", [ message ] ->
+      raising ty "Invalid_argument" [ value message ]
   | "List.find_index", [ f; list ] ->
       using Bool f (fun f ->
           numbered (value list) (none ty) (fun index reached item ->

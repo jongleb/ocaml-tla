@@ -113,6 +113,24 @@ and eval functions frame env (expr : Expr.t) : (Value.t, Fault.t) result =
     | [ String a; String b ] -> Ok (Value.Bool (holds (String.compare a b)))
     | _ -> ill_typed "expected two integers or strings"
   in
+  let choose value cases ~otherwise =
+    let rec first = function
+      | [] -> otherwise ()
+      | ({ pattern; guard; body } : Expr.case) :: rest -> (
+          match (bind pattern value env, guard) with
+          | None, _ -> first rest
+          | Some env, None -> eval functions frame env body
+          | Some env, Some guard -> (
+              let* holds = eval functions frame env guard in
+              match holds with
+              | Bool true -> eval functions frame env body
+              | Bool false -> first rest
+              | Unit | Int _ | String _ | Opaque _ | List _ | Constructor _
+              | Tagged _ | Tuple _ | Record _ | Set _ | Map _ ->
+                  ill_typed "expected a boolean"))
+    in
+    first cases
+  in
   match expr.desc with
   | Constant value -> Ok value
   | Variable { id; _ } -> Ok (Bindings.find id env)
@@ -132,22 +150,15 @@ and eval functions frame env (expr : Expr.t) : (Value.t, Fault.t) result =
       eval functions frame env (if condition then yes else no)
   | Match (scrutinee, cases) ->
       let* value = eval functions frame env scrutinee in
-      let rec choose = function
-        | [] -> ill_typed "partial match"
-        | ({ pattern; guard; body } : Expr.case) :: rest -> (
-            match (bind pattern value env, guard) with
-            | None, _ -> choose rest
-            | Some env, None -> eval functions frame env body
-            | Some env, Some guard -> (
-                let* holds = eval functions frame env guard in
-                match holds with
-                | Bool true -> eval functions frame env body
-                | Bool false -> choose rest
-                | Unit | Int _ | String _ | Opaque _ | List _ | Constructor _
-                | Tagged _ | Tuple _ | Record _ | Set _ | Map _ ->
-                    ill_typed "expected a boolean"))
-      in
-      choose cases
+      choose value cases ~otherwise:(fun () -> ill_typed "partial match")
+  | Raise (site, raised) ->
+      let* exception_ = eval functions frame env raised in
+      Error (Raised { site; exception_ })
+  | Try (body, cases) -> (
+      match eval functions frame env body with
+      | Error (Raised { exception_; _ }) as raised ->
+          choose exception_ cases ~otherwise:(fun () -> raised)
+      | (Ok _ | Error (At _ | Unordered _)) as result -> result)
   | Construct { type_name; name; arguments } ->
       Result.map
         (fun arguments -> Value.Tagged { type_name; name; arguments })
@@ -255,9 +266,6 @@ and eval functions frame env (expr : Expr.t) : (Value.t, Fault.t) result =
   | Call (id, arguments) ->
       let* values = siblings arguments in
       enter functions frame id values
-  | Assert (site, condition) ->
-      let* condition = truth condition in
-      if condition then Ok Value.Unit else Error (At site)
   | Fail site -> Error (At site)
 
 let call functions id arguments =

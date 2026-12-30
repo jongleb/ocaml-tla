@@ -12,7 +12,16 @@ let select (view : Program.view) =
         Reject.fail "ambiguous_state"
           ("several types are marked [@tla.state]: " ^ String.concat ", " names)
   in
-  match Type_lowering.target (Program.implementation_type view name) with
+  let visible ty =
+    Option.fold ~none:(Ok ty)
+      ~some:(fun name -> Error ("it holds a value of type " ^ name))
+      (Ty.exception_part ty)
+  in
+  match
+    Result.bind
+      (Type_lowering.target (Program.implementation_type view name))
+      visible
+  with
   | Ok ty -> { ty; identity = Program.exported_identity view name }
   | Error reason ->
       Reject.fail "unsupported_state"

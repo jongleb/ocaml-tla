@@ -32,7 +32,7 @@ let explore (model : Model.t) =
   let run id arguments =
     match Eval.call model.functions id arguments with
     | Ok value -> value
-    | Error (At { kind = Assertion; _ }) -> assert false
+    | Error (Raised _) -> assert false
     | Error fault -> Suite.fail "unexpected fault %s" (Fault.tag fault)
   in
   let calls (action : Model.action) =

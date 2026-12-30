@@ -66,16 +66,12 @@ let subject (s : Subjects.t) =
             Suite.fail "native failure at depth %d, TLC at %d" depth
               (witness_steps w)
       | ( Broken_assertion { depth },
-          Found
-            ({ finding = Evaluation_failed (At { kind = Assertion; _ }); _ } as
-             w) ) ->
+          Found ({ finding = Evaluation_failed (Raised _); _ } as w) ) ->
           if witness_steps w <> depth then
             Suite.fail "native assertion at depth %d, TLC at %d" depth
               (witness_steps w)
       | ( Broken_property { depth; _ },
-          Found
-            ({ finding = Evaluation_failed (At { kind = Assertion; _ }); _ } as
-             w) )
+          Found ({ finding = Evaluation_failed (Raised _); _ } as w) )
       | ( Broken_assertion { depth },
           Found ({ finding = Property_violated _; _ } as w) )
         when witness_steps w = depth ->
@@ -481,6 +477,46 @@ let () =
             arguments = [];
             code = 1;
             says = [ "2  two"; "tree = Node (Leaf, 2, Node (Leaf, 2, Leaf))" ];
+          };
+        checked
+          {
+            title = "an uncaught exception";
+            source =
+              "exception Too_far of int\n\
+               type t = { n : int }\n\
+               let init = { n = 0 }\n\
+               let check n = if n > 1 then raise (Too_far n) else n\n\
+               let step s = { n = check (s.n + 1) }\n\
+               let safe s = try step s with Too_far _ -> init\n\
+               let[@tla.invariant] low s = s.n < 5";
+            arguments = [];
+            code = 1;
+            says = [ "2  step"; "uncaught exception M.Too_far 2"; "M.check" ];
+          };
+        checked
+          {
+            title = "a handler does not hide a limit of the model";
+            source =
+              "type t = { n : int }\n\
+               let init = { n = 1_000_000 }\n\
+               let step s = try { n = s.n + 1 } with _ -> { n = 0 }\n\
+               let[@tla.invariant] low s = s.n > 0";
+            arguments = [];
+            code = 4;
+            says = [ "INCONCLUSIVE"; "integer range exceeded" ];
+          };
+        checked
+          {
+            title = "different exceptions in an open order";
+            source =
+              "type t = { n : int }\n\
+               let init = { n = 0 }\n\
+               let step s = try { n = (if s.n = 0 then failwith \"a\" else 1) \
+               + (if s.n = 0 then raise Not_found else 1) } with _ -> { n = 3 }\n\
+               let[@tla.invariant] low s = s.n < 2";
+            arguments = [];
+            code = 4;
+            says = [ "INCONCLUSIVE"; "unspecified evaluation order" ];
           };
         checked
           {

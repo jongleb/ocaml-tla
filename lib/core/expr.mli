@@ -56,7 +56,8 @@ and desc =
   | And of t * t
   | Or of t * t
   | Call of string * t list
-  | Assert of Site.t * t
-  | Fail of Site.t  (** [assert false]. *)
+  | Raise of Site.t * t
+  | Try of t * case list  (** Raises again what no case matches. *)
+  | Fail of Site.t  (** Reaches a limit of the model. *)
 
 and case = { pattern : pattern; guard : t option; body : t }

@@ -197,7 +197,7 @@ let run request =
             | Integers | Strings -> ()
             | Lists -> refuse "a list"
             | Recursion -> refuse "a recursive type"
-            | Hidden -> refuse "a float or an opaque value")
+            | Hidden -> refuse "a float, an exception or an opaque value")
           sources;
         Option.iter
           (fun ({ values; location; _ } : Annotation.domain) ->

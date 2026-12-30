@@ -130,6 +130,9 @@ let site_text (site : Site.t) =
   | Assertion ->
       Printf.sprintf "assertion failed in %s at %s" site.owner
         (Span.to_string site.span)
+  | Raise ->
+      Printf.sprintf "an exception raised in %s at %s" site.owner
+        (Span.to_string site.span)
   | Range ->
       Printf.sprintf "integer range exceeded in %s at %s" site.owner
         (Span.to_string site.span)
@@ -148,7 +151,12 @@ let extent_text = function
   | Item_from_end n -> Some (Printf.sprintf "item %d from the end" n)
 
 let fault_text = function
-  | Fault.At site -> site_text site
+  | Fault.At site | Raised { site = { kind = Assertion; _ } as site; _ } ->
+      site_text site
+  | Raised { site; exception_ } ->
+      Printf.sprintf "uncaught exception %s, raised in %s at %s"
+        (Value.to_ocaml exception_)
+        site.owner (Span.to_string site.span)
   | Unordered (a, b) ->
       Printf.sprintf
         "the result depends on OCaml's unspecified evaluation order: %s, or %s"

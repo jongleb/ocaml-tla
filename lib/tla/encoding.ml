@@ -10,7 +10,6 @@ let field_names fields =
       (field, Names.fresh names (if letters then field else "f" ^ field)))
     fields
 
-let tag ~type_name name = Names.sanitize type_name ^ "." ^ Names.sanitize name
 let unit_tag = "unit"
 let opaque_tag = "opaque"
 
@@ -21,6 +20,10 @@ let escape text =
     | c -> Printf.sprintf "%%%02x" (Char.code c)
   in
   String.concat "" (List.map encode (List.of_seq (String.to_seq text)))
+
+let tag ~type_name name =
+  if String.equal type_name Ty.exception_name then type_name ^ "." ^ escape name
+  else Names.sanitize type_name ^ "." ^ Names.sanitize name
 
 let unescape text =
   match String.split_on_char '%' text with
@@ -156,8 +159,8 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
       else
         let* values = all found in
         Ok (Value.Record (List.combine (List.map fst fields) values))
-  | ( ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _
-      | Sum _ | Option _ | Result _ | Row _ | Tuple _ | Record _ | Collection _
-        ),
+  | ( ( Unit | Bool | Int | String | Float | Exception | Opaque _ | List _
+      | Variant _ | Sum _ | Option _ | Result _ | Row _ | Tuple _ | Record _
+      | Collection _ ),
       _ ) ->
       mismatch ()

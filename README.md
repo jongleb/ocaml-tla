@@ -139,7 +139,7 @@ and PPXs, so use it on projects you trust. The tool itself never runs your code.
 | Exit | JSON `status` | Meaning |
 | --- | --- | --- |
 | 0 | `ok`, `inspected`, `emitted` | every reachable state was checked, or the command succeeded |
-| 1 | `violation` | a property or assertion fails, and the trace was replayed |
+| 1 | `violation` | a property or assertion fails or an exception is not caught, and the trace was replayed |
 | 2 | `invalid_model` | bad usage or input, unsupported code, a missing domain |
 | 3 | `tool_error` | Java or TLC is missing, or its answer could not be confirmed |
 | 4 | `inconclusive` | timeout, out of memory, or an integer left the range |
@@ -177,22 +177,23 @@ instances of parameterized types, polymorphic variants; `let`, local functions, 
 functions, `let*` and other binding operators, `if`, exhaustive `match` with nested
 patterns, `|`, `as` and `when`, recursive functions, record updates, direct calls between modules,
 labeled arguments; `+`, `-`, `min`, `max`, comparisons, `=`, `<>`, `not`, `&&`,
-`||`, `assert`; and these standard functions:
+`||`, `assert`; exceptions with `raise`, `failwith`, `invalid_arg`, `try` and
+`match ... with exception`; and these standard functions:
 
-- `List`: `append`, `assoc_opt`, `concat`, `concat_map`, `cons`, `exists`, `filter`,
-  `filter_map`, `filteri`, `find_index`, `find_map`, `find_opt`, `fold_left`,
-  `fold_right`, `for_all`, `is_empty`, `iter`, `length`, `map`, `mapi`, `mem`,
-  `mem_assoc`, `nth_opt`, `partition`, `remove_assoc`, `rev`, `rev_append`, `sort`,
-  `sort_uniq`, `stable_sort`
-- `Option`: `bind`, `fold`, `is_none`, `is_some`, `iter`, `join`, `map`, `some`,
+- `List`: `append`, `assoc`, `assoc_opt`, `concat`, `concat_map`, `cons`, `exists`, `filter`,
+  `filter_map`, `filteri`, `find`, `find_index`, `find_map`, `find_opt`, `fold_left`,
+  `fold_right`, `for_all`, `hd`, `is_empty`, `iter`, `length`, `map`, `mapi`, `mem`,
+  `mem_assoc`, `nth`, `nth_opt`, `partition`, `remove_assoc`, `rev`, `rev_append`, `sort`,
+  `sort_uniq`, `stable_sort`, `tl`
+- `Option`: `bind`, `fold`, `get`, `is_none`, `is_some`, `iter`, `join`, `map`, `some`,
   `to_list`, `to_result`, `value`
 - `Map.Make`: `add`, `bindings`, `cardinal`, `empty`, `exists`, `filter`, `filter_map`,
-  `find_opt`, `fold`, `for_all`, `is_empty`, `map`, `mapi`, `max_binding_opt`, `mem`,
-  `min_binding_opt`, `of_list`, `remove`, `singleton`, `to_list`, `union`, `update`
+  `find`, `find_opt`, `fold`, `for_all`, `is_empty`, `map`, `mapi`, `max_binding`,
+  `max_binding_opt`, `mem`, `min_binding`, `min_binding_opt`, `of_list`, `remove`, `singleton`, `to_list`, `union`, `update`
 - `Set.Make`: `add`, `cardinal`, `diff`, `disjoint`, `elements`, `empty`, `equal`,
-  `exists`, `filter`, `fold`, `for_all`, `inter`, `is_empty`, `map`, `max_elt_opt`,
-  `mem`, `min_elt_opt`, `of_list`, `remove`, `singleton`, `subset`, `to_list`, `union`
-- `Result`: `bind`, `error`, `fold`, `is_error`, `is_ok`, `map`, `map_error`, `ok`,
+  `exists`, `filter`, `fold`, `for_all`, `inter`, `is_empty`, `map`, `max_elt`,
+  `max_elt_opt`, `mem`, `min_elt`, `min_elt_opt`, `of_list`, `remove`, `singleton`, `subset`, `to_list`, `union`
+- `Result`: `bind`, `error`, `fold`, `get_error`, `get_ok`, `is_error`, `is_ok`, `map`, `map_error`, `ok`,
   `to_option`, `value`
 
 The keys of a map or set must be `int` or `string`, ordered by their usual `compare`.
@@ -230,9 +231,15 @@ effects; the report lists this. Name the type the way `inspect` prints it.
 Strings are opaque too: they can be written, matched and compared, and nothing else. A list that grows without a limit gives endless states, so the check
 ends as inconclusive when the time runs out.
 
+An exception that leaves an action or a property is a violation, like a failed `assert`; the
+report says which one and where it was raised. Handlers catch what they catch in OCaml, but
+never a limit of the model, such as an integer out of range. When two different exceptions
+compete and OCaml leaves the order open, as in `f x + g x`, the check ends as inconclusive.
+The state and the parameters of actions cannot hold an `exn`.
+
 Anything else that an action, `init` or a property reaches is refused, with its
-location and call chain. That includes mutation, exceptions, functions
-as data, recursive functions that take functions, optional arguments, characters, recursive
+location and call chain. That includes mutation, functions as data,
+local exceptions, effects, recursive functions that take functions, optional arguments, characters, recursive
 polymorphic variants, types that contain themselves with other arguments, labeled tuples, other functors and
 multiplication. Such code is fine where the model does not reach it, as long as
 loading the module does not run it.

@@ -2,6 +2,7 @@ type world = {
   store : Unit_store.t;
   indexes : (string, t) Hashtbl.t;
   opaque : string list;
+  exceptions : (string, string) Hashtbl.t;
   mutable met : string list;
 }
 
@@ -11,6 +12,7 @@ and t = {
   values : (string, value_entry) Hashtbl.t;
   types : (string, type_entry) Hashtbl.t;
   modules : (string, module_) Hashtbl.t;
+  constructors : (string, exception_entry) Hashtbl.t;
   applications : (Location.t, module_) Hashtbl.t;
   module_types : (string, Types.module_type) Hashtbl.t;
 }
@@ -40,6 +42,15 @@ and type_entry =
   | Type_here of declared_type
   | Type_of_module of module_ * string
 
+and exception_entry =
+  | Made_here of {
+      exception_key : string;
+      written : string;
+      labels : Types.label_declaration list option;
+    }
+  | Same_as of Path.t
+  | Exception_of_module of module_ * string
+
 and module_ =
   | Unit of t
   | Structure of { inside : t; path : string; structure : Typedtree.structure }
@@ -64,6 +75,11 @@ and collection = {
 
 and shape = Sets | Maps
 
+type exception_ = {
+  exception_name : string;
+  inline : (Types.label_declaration list * scope) option;
+}
+
 type value = Binding of binding | Standard of string | Unresolved of string
 
 type type_target =
@@ -86,7 +102,13 @@ let scope_unit scope = scope.home.unit
 let opaque_declared scope = scope.home.world.opaque
 
 let world store ~opaque =
-  { store; indexes = Hashtbl.create 16; opaque; met = [] }
+  {
+    store;
+    indexes = Hashtbl.create 16;
+    opaque;
+    exceptions = Hashtbl.create 8;
+    met = [];
+  }
 
 let opaque_met world = world.met
 
@@ -99,6 +121,7 @@ let index world (unit : Compiled_unit.t) =
         values = Hashtbl.create 64;
         types = Hashtbl.create 16;
         modules = Hashtbl.create 16;
+        constructors = Hashtbl.create 4;
         applications = Hashtbl.create 4;
         module_types = Hashtbl.create 4;
       }
@@ -152,7 +175,10 @@ let index world (unit : Compiled_unit.t) =
               Option.iter
                 (Hashtbl.replace t.module_types (Ident.unique_name id))
                 declaration.mtd_type
-          | Sig_typext _ | Sig_class _ | Sig_class_type _ -> ())
+          | Sig_typext (id, _, _, _) ->
+              Hashtbl.replace t.constructors (Ident.unique_name id)
+                (Exception_of_module (module_, Ident.name id))
+          | Sig_class _ | Sig_class_type _ -> ())
         signature
     and visit path (structure : Typedtree.structure) =
       let qualify name = path ^ "." ^ name in
@@ -185,6 +211,22 @@ let index world (unit : Compiled_unit.t) =
                declared_in = inside t;
              })
       in
+      let define_constructor (made : Typedtree.extension_constructor) =
+        Hashtbl.replace t.constructors
+          (Ident.unique_name made.ext_id)
+          (match made.ext_kind with
+          | Text_decl _ ->
+              Made_here
+                {
+                  exception_key = key made.ext_id;
+                  written = qualify made.ext_name.txt;
+                  labels =
+                    (match made.ext_type.ext_args with
+                    | Cstr_record labels -> Some labels
+                    | Cstr_tuple _ -> None);
+                }
+          | Text_rebind (path, _) -> Same_as path)
+      in
       let define_module (binding : Typedtree.module_binding) =
         Option.iter
           (fun id ->
@@ -213,8 +255,11 @@ let index world (unit : Compiled_unit.t) =
           | Tstr_primitive { val_id; _ } ->
               Hashtbl.replace t.values (Ident.unique_name val_id)
                 (No_body "an external primitive")
-          | Tstr_eval _ | Tstr_typext _ | Tstr_exception _ | Tstr_class _
-          | Tstr_class_type _ | Tstr_attribute _ ->
+          | Tstr_exception { tyexn_constructor; _ } ->
+              define_constructor tyexn_constructor
+          | Tstr_typext { tyext_constructors; _ } ->
+              List.iter define_constructor tyext_constructors
+          | Tstr_eval _ | Tstr_class _ | Tstr_class_type _ | Tstr_attribute _ ->
               ())
         structure.str_items
     in
@@ -450,6 +495,53 @@ and type_ scope (path : Path.t) =
   | Pdot (parent, name) -> member_type (resolve_module scope parent) name
   | Papply _ -> Unknown_type "a functor application"
   | Pextra_ty _ -> Unknown_type "an inline record"
+
+let rec exception_ scope (path : Path.t) =
+  let plain exception_name = { exception_name; inline = None } in
+  let distinct key written =
+    let names = scope.home.world.exceptions in
+    let rec pick n =
+      let name = if n = 1 then written else Printf.sprintf "%s/%d" written n in
+      match Hashtbl.find_opt names name with
+      | Some other when not (String.equal other key) -> pick (n + 1)
+      | Some _ | None ->
+          Hashtbl.replace names name key;
+          name
+    in
+    pick 1
+  in
+  let rec entry home id =
+    match Hashtbl.find_opt home.constructors (Ident.unique_name id) with
+    | Some (Made_here { exception_key; written; labels }) ->
+        Ok
+          {
+            exception_name = distinct exception_key written;
+            inline = Option.map (fun labels -> (labels, inside home)) labels;
+          }
+    | Some (Same_as path) -> exception_ (inside home) path
+    | Some (Exception_of_module (module_, name)) -> member module_ name
+    | None -> Error (Ident.name id ^ " has no visible definition")
+  and member module_ name =
+    let constructor_item : Types.signature_item -> _ = function
+      | Sig_typext (id, constructor, _, _) -> Some (id, constructor)
+      | _ -> None
+    in
+    match body module_ with
+    | Error (Standard_library "Stdlib") -> Ok (plain name)
+    | Error (Standard_library parent) ->
+        Ok (plain (standard_module parent ^ "." ^ name))
+    | Error other -> Error (missing other)
+    | Ok (home, structure) ->
+        Option.fold
+          ~none:(Error ("no exception named " ^ name))
+          ~some:(fun (id, _) -> entry home id)
+          (last_named name constructor_item structure.str_type)
+  in
+  match path with
+  | Pident id when Ident.is_predef id -> Ok (plain (Ident.name id))
+  | Pident id -> entry scope.home id
+  | Pdot (parent, name) -> member (resolve_module scope parent) name
+  | Papply _ | Pextra_ty _ -> Error "a functor application"
 
 let exported_value view name = member_value view.self name
 

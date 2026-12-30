@@ -156,6 +156,18 @@ let lowering () =
         | Collected { made = { label = name; _ }; _ } ->
             Error (name ^ " has no inline record")
         | Unknown_type reason -> Error reason)
+    | Tconstr (Pextra_ty (path, Pext_ty), _, _) -> (
+        let* { exception_name = name; inline } =
+          Program.exception_ t.scope path
+        in
+        match inline with
+        | None -> Error (name ^ " has no inline record")
+        | Some (labels, scope) ->
+            let key = "exception " ^ name in
+            defined around ~family:key ~key ~name
+              (fun around -> labels_of ~instance:[] around scope name labels)
+              (fun fields ->
+                Ty.Record { record_key = key; record_name = name; fields }))
     | Tconstr (path, arguments, _) ->
         let* arguments = several arguments in
         resolved around arguments (Program.type_ t.scope path)
@@ -187,6 +199,7 @@ let lowering () =
     | Predefined "int", [] -> Ok Int
     | Predefined "string", [] -> Ok String
     | Predefined "float", [] -> Ok Float
+    | Predefined "exn", [] -> Ok Exception
     | Predefined "option", [ ty ] -> Ok (Option ty)
     | Predefined "list", [ ty ] -> Ok (List ty)
     | Predefined "result", [ ok; error ] -> Ok (Result { ok; error })
@@ -216,15 +229,13 @@ let lowering () =
                opaque_name = type_name;
                opaque_unit = (Program.scope_unit declared_in).name;
              })
-  and labels_of ~instance around (declared : Program.declared_type) owner labels
-      =
+  and labels_of ~instance around scope owner labels =
     let field (label : Types.label_declaration) () =
       let field_name = Ident.name label.ld_id in
       match label.ld_mutable with
       | Mutable -> Error (Printf.sprintf "%s.%s is mutable" owner field_name)
       | Immutable ->
-          visit ~instance around
-            { scope = declared.declared_in; expression = label.ld_type }
+          visit ~instance around { scope; expression = label.ld_type }
           |> Result.map (fun ty -> (field_name, ty))
           |> Result.map_error (fun reason ->
               Printf.sprintf "field %s.%s: %s" owner field_name reason)
@@ -242,7 +253,7 @@ let lowering () =
           (fun around ->
             labels_of
               ~instance:(List.combine used arguments)
-              around declared name labels)
+              around declared.declared_in name labels)
           (fun fields ->
             Ty.Record { record_key = key; record_name = name; fields })
     | _ -> Error (name ^ " is an inline record with several type parameters")
@@ -279,7 +290,8 @@ let lowering () =
       | Type_record (labels, _), _ ->
           defined around ~family:declared.type_key ~key ~name
             (fun around ->
-              labels_of ~instance:(instance ()) around declared name labels)
+              labels_of ~instance:(instance ()) around declared.declared_in name
+                labels)
             (fun fields ->
               Ty.Record { record_key = key; record_name = name; fields })
       | Type_variant ([], _), _ -> Error (name ^ " has no values")
@@ -453,8 +465,8 @@ let compare_state ~state ~identity t =
   let same_identity () =
     match (state : Ty.t) with
     | Variant _ | Sum _ | Record _ -> true
-    | Unit | Bool | Int | String | Float | Opaque _ | List _ | Option _
-    | Result _ | Row _ | Tuple _ | Collection _ -> (
+    | Unit | Bool | Int | String | Float | Exception | Opaque _ | List _
+    | Option _ | Result _ | Row _ | Tuple _ | Collection _ -> (
         match Types.get_desc t.expression with
         | Tconstr (path, _, _) ->
             Option.equal String.equal identity

@@ -101,22 +101,31 @@ let print t =
         ]
     in
     let property (witness : Replay.witness) =
-      let failure kind name span =
-        `Assoc [ ("kind", `String kind); ("name", `String name); source span ]
+      let failure ?(details = []) kind name span =
+        `Assoc
+          ([ ("kind", `String kind); ("name", `String name); source span ]
+          @ details)
       in
       match witness.finding with
       | Property_violated ({ scope = Every_state; _ } as p) ->
           failure "invariant" p.name p.span
       | Property_violated ({ scope = Every_step; _ } as p) ->
           failure "step" p.name p.span
-      | Evaluation_failed (At { kind = Assertion; owner; span; _ }) ->
+      | Evaluation_failed
+          (Raised { site = { kind = Assertion; owner; span; _ }; _ }) ->
           failure "assertion" owner span
-      | Evaluation_failed (At { kind = Range; owner; span; _ }) ->
-          failure "integer_range" owner span
-      | Evaluation_failed (At { kind = Items; owner; span; _ }) ->
-          failure "list_items" owner span
-      | Evaluation_failed (At { kind = Depth; owner; span; _ }) ->
-          failure "call_depth" owner span
+      | Evaluation_failed (Raised { site = { owner; span; _ }; exception_ }) ->
+          failure "exception" owner span
+            ~details:[ ("exception", `String (Value.to_ocaml exception_)) ]
+      | Evaluation_failed (At { kind; owner; span; _ }) ->
+          failure
+            (match kind with
+            | Assertion -> "assertion"
+            | Raise -> "exception"
+            | Range -> "integer_range"
+            | Items -> "list_items"
+            | Depth -> "call_depth")
+            owner span
       | Evaluation_failed (Unordered (first, _)) ->
           failure "evaluation_order" first.owner first.span
     in

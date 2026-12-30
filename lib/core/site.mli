@@ -1,5 +1,6 @@
 type kind =
   | Assertion
+  | Raise
   | Range  (** An integer beyond what the model counts. *)
   | Items  (** A list with more items than the model has choices for. *)
   | Depth  (** Recursive calls nested deeper than the model follows. *)

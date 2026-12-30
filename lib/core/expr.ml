@@ -35,6 +35,7 @@ and desc =
   | List of t list
   | Append of t * t
   | Length of t
+  | Indices of t
   | Fold of {
       list : t;
       initial : t;

@@ -1,13 +1,15 @@
 open Ocaml_tla_core
 
+type verdict =
+  | Harmless
+  | Unproven of { location : Location.t; reason : string }
+
+exception Unsafe of { location : Location.t; reason : string }
+
 let check world ~(init : Program.binding option) (unit : Compiled_unit.t) =
   let indexed = Program.index world unit in
   let scope = Program.inside indexed in
-  let unsafe location reason =
-    Reject.fail ~location "unsafe_initialization"
-      (Printf.sprintf "cannot show that starting %s is harmless: %s"
-         unit.display_name reason)
-  in
+  let unsafe location reason = raise (Unsafe { location; reason }) in
   let evaluate (expression : Typedtree.expression) =
     let lowering = Lowering.create () in
     match Lowering.expression lowering scope unit.display_name expression with
@@ -95,4 +97,6 @@ let check world ~(init : Program.binding option) (unit : Compiled_unit.t) =
     | Tstr_modtype _ | Tstr_class_type _ | Tstr_attribute _ ->
         ()
   in
-  List.iter item unit.structure.str_items
+  match List.iter item unit.structure.str_items with
+  | () -> Harmless
+  | exception Unsafe { location; reason } -> Unproven { location; reason }

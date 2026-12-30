@@ -169,6 +169,17 @@ and eval functions frame env (expr : Expr.t) : (Value.t, Fault.t) result =
       match values with
       | [ List a; List b ] -> Ok (Value.List (a @ b))
       | _ -> ill_typed "expected two lists")
+  | Indices count -> (
+      let* value = eval functions frame env count in
+      match value with
+      | Int count ->
+          Ok
+            (Value.List
+               (List.filter_map
+                  (fun n ->
+                    Option.map (fun n -> Value.Int n) (Safe_int.of_int n))
+                  (List.init (max 0 (count :> int)) Fun.id)))
+      | _ -> ill_typed "expected an integer")
   | Length list -> (
       let* value = eval functions frame env list in
       match value with

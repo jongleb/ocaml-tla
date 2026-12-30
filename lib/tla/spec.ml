@@ -288,6 +288,18 @@ let of_model (model : Model.t) =
           siblings (List.map translate exprs) (fun values ->
               Pure (Sequence values))
       | Append (a, b) -> infix "\\o" a b (fun result -> Pure result)
+      | Indices count ->
+          let index = reserve "i" in
+          siblings
+            [ translate count ]
+            (fun values ->
+              Pure
+                (Function
+                   {
+                     index;
+                     domain = Infix ("..", Integer 1, List.hd values);
+                     body = Infix ("-", Name index, Integer 1);
+                   }))
       | Length list ->
           siblings
             [ translate list ]

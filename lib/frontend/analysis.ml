@@ -27,6 +27,7 @@ type action = {
 }
 
 type exclusion = { export : string; reason : string }
+type startup = { started : string; reason : string }
 type artifact = { unit_name : string; path : string }
 
 type t = {
@@ -39,6 +40,7 @@ type t = {
   excluded : exclusion list;
   dependencies : string list;
   opaque : string list;
+  trusted : startup list;
   diagnostics : Diagnostic.t list;
   assertions : Site.t list;
   choices : Model.choice list;
@@ -498,6 +500,7 @@ let run request =
              else kept @ [ property ])
            []
     in
+    let trusted = ref [] in
     let rec check_units checked =
       let pending =
         List.filter
@@ -512,7 +515,21 @@ let run request =
               ignore
                 (attempt (fun () ->
                      Annotation.reject_misplaced unit;
-                     Initialization.check world ~init:(Option.map fst init) unit)))
+                     match
+                       ( Initialization.check world ~init:(Option.map fst init)
+                           unit,
+                         Annotation.startup request.unit )
+                     with
+                     | Harmless, _ -> ()
+                     | Unproven { reason; _ }, Trusted
+                       when not (String.equal unit.name request.unit.name) ->
+                         trusted :=
+                           { started = unit.display_name; reason } :: !trusted
+                     | Unproven { location; reason }, (Proven | Trusted) ->
+                         Reject.fail ~location "unsafe_initialization"
+                           (Printf.sprintf
+                              "cannot show that starting %s is harmless: %s"
+                              unit.display_name reason))))
             units;
           check_units
             (List.map (fun (unit : Compiled_unit.t) -> unit.name) units
@@ -615,6 +632,7 @@ let run request =
              (fun name -> not (List.mem name entry_names))
              (Lowering.source_names lowering));
       opaque;
+      trusted = List.rev !trusted;
       diagnostics;
       assertions =
         List.filter (fun (site : Site.t) -> site.kind = Assertion) sites;

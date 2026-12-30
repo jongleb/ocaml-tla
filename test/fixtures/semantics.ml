@@ -793,3 +793,44 @@ module Raising = struct
 
   let[@tla.invariant] small s = try check s.n < 3 with Pair _ | Empty -> false
 end
+
+module Partial = struct
+  type t = { path : int list; note : int }
+
+  let init = { path = []; note = 0 }
+  let head change = function [] -> [] | first :: rest -> change first :: rest
+  let[@tla.ignore] via change s = { s with path = change s.path }
+  let[@tla.ignore] twice change s = via change (via change s)
+  let within low high n = low <= n && n < high
+  let push s = if List.length s.path > 2 then s else via (List.cons s.note) s
+  let pop s = via (List.drop 1) s
+  let trim s = via (List.drop_while (within 0 2)) s
+  let lead s = via (List.take_while (within s.note 3)) s
+  let raise_head s = twice (head (fun n -> min 2 (n + 1))) s
+  let next s = { s with note = (if s.note = 3 then -1 else s.note + 1) }
+
+  let ahead s =
+    let shifted = List.map (( + ) s.note) in
+    { s with path = List.filter (within 0 3) (shifted s.path) }
+
+  let count s =
+    {
+      s with
+      path = (try List.init s.note (min 1) with Invalid_argument _ -> []);
+    }
+
+  let some s =
+    match List.take s.note s.path with
+    | first -> { path = List.drop s.note s.path @ first; note = abs s.note }
+    | exception Invalid_argument _ -> { s with note = 0 }
+
+  let inner s =
+    let low = within 0 (abs s.note) in
+    let rec lows = function
+      | [] -> 0
+      | n :: rest -> (if low n then 1 else 0) + lows rest
+    in
+    { s with note = min 3 (lows s.path) }
+
+  let[@tla.invariant] short s = List.length s.path < 4
+end

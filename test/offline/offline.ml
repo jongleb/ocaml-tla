@@ -210,7 +210,7 @@ let discovery =
       (around
          "let add a b = a + b\n\
           let twice f x = f (f x)\n\
-          let keep s = { n = twice (add s.n) 1 }")
+          let keep s = { n = twice (if s.n = 0 then add 1 else add 2) 1 }")
       [ "[unsupported_call]"; "computed function" ];
     rejects "a float behind an open tag cannot be compared"
       (around
@@ -417,8 +417,8 @@ let unsupported =
       "let both = ((fun n -> n), 1)\nlet keep s = { n = fst both s.n }";
     case "ordering on variants" "ordering is supported on int and string only"
       "let keep s = if true < false then s else { n = s.n }";
-    case "partial application" "[unsupported_"
-      "let add a b = a + b\nlet keep s = let f = add 1 in { n = f s.n }";
+    case "partial application in data" "[unsupported_"
+      "let add a b = a + b\nlet keep s = let _ = (add 1, 1) in { n = s.n }";
     case "local functions as data" "[unsupported_"
       "let keep s = let f x = x in let _ = (f, 1) in { n = f s.n }";
     case "local exceptions" "[unsupported_expression]"
@@ -585,6 +585,12 @@ let unsupported =
     rejects "an opaque type the model has not"
       (around "[@@@tla.opaque: M.Spam.t]\nlet keep s = { n = s.n }")
       [ "[unused_opaque]"; "M.Spam.t" ];
+    rejects "startup code of the model itself"
+      (around
+         "[@@@tla.trust_startup]\n\
+          let table : (int, int) Hashtbl.t = Hashtbl.create 8\n\
+          let keep s = { n = s.n }")
+      [ "[unsafe_initialization]"; "starting M is harmless" ];
     rejects "an opaque type given as text"
       (around "[@@@tla.opaque \"M.t\"]\nlet keep s = { n = s.n }")
       [ "[malformed_attribute]" ];
@@ -695,7 +701,29 @@ let bank_files = [ ("bank.mli", bank_interface); ("bank.ml", bank_source) ]
 let units =
   let policy source = bank_files @ [ ("policy.ml", source) ] in
   let checked = [ "emit"; "bank.cmt"; "--invariant"; "Policy.ok" ] in
+  let started trust =
+    [
+      ( "tables.ml",
+        "let table : (int, int) Hashtbl.t = Hashtbl.create 8\nlet up n = n + 1"
+      );
+      ("m.ml", around (trust ^ "let keep s = { n = Tables.up s.n }"));
+    ]
+  in
   [
+    answers "startup code that is not shown to be harmless"
+      {
+        files = started "";
+        command = [ "emit"; "m.cmt" ];
+        code = 2;
+        says = [ "[unsafe_initialization]"; "starting Tables is harmless" ];
+      };
+    answers "startup code that is trusted"
+      {
+        files = started "[@@@tla.trust_startup]\n";
+        command = [ "emit"; "m.cmt" ];
+        code = 0;
+        says = [ "action     keep"; "assuming   starting Tables is harmless" ];
+      };
     answers "T05 interfaces hide helpers but not their code"
       {
         files = bank_files;

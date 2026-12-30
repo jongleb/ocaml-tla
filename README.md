@@ -171,30 +171,33 @@ With `(lang dune 3.21)`, this fails `dune runtest` when a property breaks:
 
 ## Supported OCaml
 
-Supported: `unit`, `bool`, `int`, `float`, `string`, `option`, `result`, `list`, tuples, immutable
-records, variants with or without data, including inline records, recursive types and
-instances of parameterized types, polymorphic variants; `let`, local functions, functions that take
-functions, `let*` and other binding operators, `if`, exhaustive `match` with nested
-patterns, `|`, `as` and `when`, recursive functions, record updates, direct calls between modules,
-labeled arguments; `+`, `-`, `min`, `max`, comparisons, `=`, `<>`, `not`, `&&`,
-`||`, `assert`; exceptions with `raise`, `failwith`, `invalid_arg`, `try` and
-`match ... with exception`; and these standard functions:
+Supported: `unit`, `bool`, `int`, `float`, `string`, `option`, `result`, `list`, tuples,
+immutable records, variants with or without data, including inline records, recursive types
+and instances of parameterized types, polymorphic variants; `let`, local functions,
+functions that take functions, `let*` and other binding operators, `if`, exhaustive `match`
+with nested patterns, `|`, `as` and `when`, recursive functions, record updates, direct
+calls between modules, labeled arguments, partial application where a function is passed or
+named with `let`; `+`, `-`, `abs`, `min`, `max`, comparisons, `=`, `<>`, `not`, `&&`, `||`,
+`assert`; exceptions with `raise`, `failwith`, `invalid_arg`, `try` and `match ... with
+exception`; and these standard functions:
 
-- `List`: `append`, `assoc`, `assoc_opt`, `concat`, `concat_map`, `cons`, `exists`, `filter`,
-  `filter_map`, `filteri`, `find`, `find_index`, `find_map`, `find_opt`, `fold_left`,
-  `fold_right`, `for_all`, `hd`, `is_empty`, `iter`, `length`, `map`, `mapi`, `mem`,
-  `mem_assoc`, `nth`, `nth_opt`, `partition`, `remove_assoc`, `rev`, `rev_append`, `sort`,
-  `sort_uniq`, `stable_sort`, `tl`
+- `List`: `append`, `assoc`, `assoc_opt`, `concat`, `concat_map`, `cons`, `drop`,
+  `drop_while`, `exists`, `filter`, `filter_map`, `filteri`, `find`, `find_index`,
+  `find_map`, `find_opt`, `fold_left`, `fold_right`, `for_all`, `hd`, `init`, `is_empty`,
+  `iter`, `length`, `map`, `mapi`, `mem`, `mem_assoc`, `nth`, `nth_opt`, `partition`,
+  `remove_assoc`, `rev`, `rev_append`, `sort`, `sort_uniq`, `stable_sort`, `take`,
+  `take_while`, `tl`
 - `Option`: `bind`, `fold`, `get`, `is_none`, `is_some`, `iter`, `join`, `map`, `some`,
   `to_list`, `to_result`, `value`
 - `Map.Make`: `add`, `bindings`, `cardinal`, `empty`, `exists`, `filter`, `filter_map`,
   `find`, `find_opt`, `fold`, `for_all`, `is_empty`, `map`, `mapi`, `max_binding`,
-  `max_binding_opt`, `mem`, `min_binding`, `min_binding_opt`, `of_list`, `remove`, `singleton`, `to_list`, `union`, `update`
-- `Set.Make`: `add`, `cardinal`, `diff`, `disjoint`, `elements`, `empty`, `equal`,
-  `exists`, `filter`, `fold`, `for_all`, `inter`, `is_empty`, `map`, `max_elt`,
-  `max_elt_opt`, `mem`, `min_elt`, `min_elt_opt`, `of_list`, `remove`, `singleton`, `subset`, `to_list`, `union`
-- `Result`: `bind`, `error`, `fold`, `get_error`, `get_ok`, `is_error`, `is_ok`, `map`, `map_error`, `ok`,
-  `to_option`, `value`
+  `max_binding_opt`, `mem`, `min_binding`, `min_binding_opt`, `of_list`, `remove`,
+  `singleton`, `to_list`, `union`, `update`
+- `Set.Make`: `add`, `cardinal`, `diff`, `disjoint`, `elements`, `empty`, `equal`, `exists`,
+  `filter`, `fold`, `for_all`, `inter`, `is_empty`, `map`, `max_elt`, `max_elt_opt`, `mem`,
+  `min_elt`, `min_elt_opt`, `of_list`, `remove`, `singleton`, `subset`, `to_list`, `union`
+- `Result`: `bind`, `error`, `fold`, `get_error`, `get_ok`, `is_error`, `is_ok`, `map`,
+  `map_error`, `ok`, `to_option`, `value`
 
 The keys of a map or set must be `int` or `string`, ordered by their usual `compare`.
 Maps with the same bindings are one state, however they were built; `=` on them is
@@ -228,8 +231,19 @@ A type can be kept out of the model too, along with its implementation:
 Functions of its unit that return the type are then assumed to neither fail nor have
 effects; the report lists this. Name the type the way `inspect` prints it.
 
-Strings are opaque too: they can be written, matched and compared, and nothing else. A list that grows without a limit gives endless states, so the check
-ends as inconclusive when the time runs out.
+Every unit that a model uses must be shown to start without failing. Libraries and PPXs often
+run code there that the model does not support. If you know it is harmless, say so in the
+model's file, and the report lists each such unit:
+
+```ocaml
+[@@@tla.trust_startup]
+```
+
+The model's own file is still checked.
+
+Strings are opaque too: they can be written, matched and compared, and nothing else. A list
+that grows without a limit gives endless states, so the check ends as inconclusive when the
+time runs out.
 
 An exception that leaves an action or a property is a violation, like a failed `assert`; the
 report says which one and where it was raised. Handlers catch what they catch in OCaml, but
@@ -237,12 +251,12 @@ never a limit of the model, such as an integer out of range. When two different 
 compete and OCaml leaves the order open, as in `f x + g x`, the check ends as inconclusive.
 The state and the parameters of actions cannot hold an `exn`.
 
-Anything else that an action, `init` or a property reaches is refused, with its
-location and call chain. That includes mutation, functions as data,
-local exceptions, effects, recursive functions that take functions, optional arguments, characters, recursive
-polymorphic variants, types that contain themselves with other arguments, labeled tuples, other functors and
-multiplication. Such code is fine where the model does not reach it, as long as
-loading the module does not run it.
+Anything else that an action, `init` or a property reaches is refused, with its location and
+call chain. That includes mutation, functions as data, local exceptions, effects, recursive
+functions that take functions, optional arguments, characters, recursive polymorphic
+variants, types that contain themselves with other arguments, labeled tuples, other functors
+and multiplication. Such code is fine where the model does not reach it, as long as loading
+the module does not run it.
 
 Recursion is followed for up to 1,000 calls inside each other. A deeper one, or one that
 never ends, ends the check as inconclusive. `[@tla.either]` cannot be used in a recursive
@@ -259,7 +273,7 @@ range ends the check as inconclusive. Deadlock is not reported.
 | `no_properties` | mark a predicate, or pass `--invariant` or `--step` |
 | `ambiguous_action` | the function returns the state but does not take it first: add a wrapper, or mark it `[@tla.ignore]` |
 | `export_not_checked` | for example `t -> t list` or `t -> t * t`: add a wrapper that returns just `t` |
-| `unsafe_initialization` | the module runs code at startup that cannot be shown harmless; move the pure part to its own module |
+| `unsafe_initialization` | the module runs code at startup that cannot be shown harmless; move the pure part to its own module, or trust it with `[@@@tla.trust_startup]` |
 | `stale_artifact`, `inconsistent_artifacts` | recompile, or pass the `.ml` file |
 | `dune_locked` | stop `dune build --watch` |
 

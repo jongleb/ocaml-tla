@@ -82,3 +82,4 @@ let local_open (expression : Typedtree.expression) =
   | _ -> None
 
 let file_digest path = Digest.BLAKE128.file path
+let negative_count = `Counts_as_zero

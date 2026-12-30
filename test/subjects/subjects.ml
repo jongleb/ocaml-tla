@@ -489,6 +489,33 @@ let raising =
             (list string_of_int s.path));
     }
 
+let partial =
+  let open Semantics.Partial in
+  semantics "Partial"
+    {
+      Native.init;
+      actions =
+        [
+          ("push", push);
+          ("pop", pop);
+          ("trim", trim);
+          ("lead", lead);
+          ("raise_head", raise_head);
+          ("next", next);
+          ("ahead", ahead);
+          ("count", count);
+          ("some", some);
+          ("inner", inner);
+        ];
+      steps = [];
+      properties = [ (property "Partial.short", short) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ path = %s; note = %d }"
+            (list string_of_int s.path)
+            s.note);
+    }
+
 let patience =
   let open Semantics.Patience in
   let either name act =
@@ -864,6 +891,7 @@ let all =
     loops;
     trees;
     raising;
+    partial;
     semantics "Ticket"
       Semantics.Ticket.
         {

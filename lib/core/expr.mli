@@ -35,6 +35,7 @@ and desc =
   | List of t list
   | Append of t * t
   | Length of t
+  | Indices of t  (** The list [0; 1; ...] of this many integers. *)
   | Fold of {
       list : t;
       initial : t;

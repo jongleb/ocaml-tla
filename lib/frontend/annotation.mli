@@ -21,6 +21,9 @@ type mark = Marked | Unmarked
 type opaque = { type_name : string; declared_at : Location.t }
 (** One [[@@@tla.opaque: Module.type]]. *)
 
+(** How it is known that starting the units a model uses is harmless. *)
+type startup = Proven | Trusted  (** [[@@@tla.trust_startup]]. *)
+
 val binding : Parsetree.attributes -> binding
 val state : Parsetree.attributes -> mark
 val model : Parsetree.attributes -> mark
@@ -32,6 +35,7 @@ type decision =
 
 val either : Typedtree.expression -> decision
 val opaques : Compiled_unit.t -> opaque list
+val startup : Compiled_unit.t -> startup
 
 val checked_values :
   ?location:Location.t -> string -> literal list -> Ocaml_tla_core.Value.t list

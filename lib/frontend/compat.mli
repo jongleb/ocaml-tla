@@ -32,3 +32,6 @@ val local_open :
   (Typedtree.open_declaration * Typedtree.expression) option
 
 val file_digest : string -> string
+
+val negative_count : [ `Raises | `Counts_as_zero ]
+(** What [List.take] and [List.drop] do with one. *)

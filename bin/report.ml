@@ -71,6 +71,16 @@ let assumptions t =
         })
       analysis.opaque
     @ List.map
+        (fun ({ started; reason } : Analysis.startup) ->
+          {
+            kind = "startup";
+            description =
+              Printf.sprintf "starting %s is harmless; not shown because of: %s"
+                started reason;
+            details = [ ("unit", `String started) ];
+          })
+        analysis.trusted
+    @ List.map
         (fun ({ text; span; _ } : Model.choice) ->
           {
             kind = "choice";

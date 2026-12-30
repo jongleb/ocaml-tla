@@ -31,6 +31,10 @@ type action = {
 }
 
 type exclusion = { export : string; reason : string }
+
+type startup = { started : string; reason : string }
+(** A unit whose start is trusted, and why it is not shown to be harmless. *)
+
 type artifact = { unit_name : string; path : string }
 
 type t = {
@@ -43,6 +47,7 @@ type t = {
   excluded : exclusion list;
   dependencies : string list;  (** Private definitions the model relies on. *)
   opaque : string list;  (** Types taken as opaque, by name. *)
+  trusted : startup list;
   diagnostics : Diagnostic.t list;
   assertions : Site.t list;
   choices : Model.choice list;  (** One for each place in the source. *)

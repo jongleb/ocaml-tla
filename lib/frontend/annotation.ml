@@ -12,6 +12,7 @@ type domain = {
 type binding = { role : role; domains : domain list }
 type mark = Marked | Unmarked
 type opaque = { type_name : string; declared_at : Location.t }
+type startup = Proven | Trusted
 
 let ours attributes =
   List.filter
@@ -181,6 +182,19 @@ let opaque (item : Typedtree.structure_item) =
 let opaques (unit : Compiled_unit.t) =
   List.filter_map opaque unit.structure.str_items
 
+let trust (item : Typedtree.structure_item) =
+  match item.str_desc with
+  | Tstr_attribute
+      ({ attr_name = { txt = "tla.trust_startup"; _ }; _ } as attribute) ->
+      require_empty attribute;
+      Some attribute.attr_loc
+  | _ -> None
+
+let startup (unit : Compiled_unit.t) =
+  Option.fold ~none:Proven
+    ~some:(fun _ -> Trusted)
+    (List.find_map trust unit.structure.str_items)
+
 type decision = Decided | Either of { items : int }
 
 let either (expression : Typedtree.expression) =
@@ -271,6 +285,9 @@ let reject_misplaced (unit : Compiled_unit.t) =
       Option.iter
         (fun { declared_at; _ } -> Hashtbl.replace accepted declared_at ())
         (opaque item);
+      Option.iter
+        (fun location -> Hashtbl.replace accepted location ())
+        (trust item);
       visit_item item)
     unit.structure.str_items;
   let choices =

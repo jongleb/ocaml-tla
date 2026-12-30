@@ -36,22 +36,23 @@ and closure = {
 (** A function with a local name. *)
 
 and meaning =
-  | Expanded  (** Where it is called. *)
+  | Expanded of argument list
+      (** Where it is called, after the arguments it already has. *)
   | Recursive of { name : string; group : int }
       (** Becomes a function of the model that also takes what it captures. *)
 
 (** An argument of a call: still OCaml, or translated already. *)
-type argument =
+and argument =
   | Source of env * Typedtree.expression
       (** With the scope it is written in. *)
   | Lowered of Expr.t
 
-type callback = {
-  before : (Expr.pattern * Expr.t) list;
-      (** What its partial application evaluates once. *)
-  call : Expr.t list -> Expr.t;
+type partial = {
+  before : (Expr.pattern * Expr.t) list;  (** What it evaluates once. *)
+  callee : Typedtree.expression;
+  earlier : argument list;
 }
-(** A function passed to a function. *)
+(** A function with some of its arguments. *)
 
 let create () =
   {
@@ -522,12 +523,15 @@ and translate t env (source : Typedtree.expression) : Expr.t =
             is_function env.scope binding.vb_expr )
         with
         | Some id, `Function ->
+            let { before; callee; earlier } =
+              partial t env location binding.vb_expr
+            in
             let closure =
               {
-                definition = binding.vb_expr;
+                definition = callee;
                 scheme = binding.vb_pat.pat_type;
                 captured = lazy env;
-                meaning = Expanded;
+                meaning = Expanded earlier;
               }
             in
             ( {
@@ -535,7 +539,7 @@ and translate t env (source : Typedtree.expression) : Expr.t =
                 closures =
                   Locals.add (Ident.unique_name id) closure inner.closures;
               },
-              None )
+              before )
         | _ ->
             ignore (type_of binding.vb_expr);
             (match refutable binding.vb_pat with
@@ -545,11 +549,11 @@ and translate t env (source : Typedtree.expression) : Expr.t =
                   "this let pattern can fail");
             let value = descend binding.vb_expr in
             let inner, pattern = pattern t inner binding.vb_pat in
-            (inner, Some (pattern, value))
+            (inner, [ (pattern, value) ])
       in
       let inner, bindings = List.fold_left_map lower_binding env bindings in
       let body = lower t inner body in
-      match List.filter_map Fun.id bindings with
+      match List.concat bindings with
       | [] -> body
       | bindings -> build (Let (bindings, body)))
   | Texp_ifthenelse (condition, yes, no) ->
@@ -862,7 +866,7 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
     | Lowered _ -> `Data
     | Source (written_in, source) -> is_function written_in.scope source
   in
-  let expand captured (definition : Typedtree.expression) =
+  let expand captured (definition : Typedtree.expression) arguments =
     let params, body = flatten definition in
     let expected = arity definition in
     let too_many =
@@ -881,33 +885,37 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
       | Tparam_pat source, (Nolabel | Labelled _), Total -> (
           match (argument, kind argument) with
           | Source (written_in, given), `Function ->
-              (match given.exp_desc with
-              | Texp_function _ | Texp_ident _ -> ()
-              | _ ->
-                  unsupported
-                    "a computed function cannot be passed to this function; \
-                     write fun ... -> ... here");
+              let { before; callee; earlier } =
+                match given.exp_desc with
+                | Texp_function _ | Texp_ident _ | Texp_apply _ ->
+                    partial t written_in location given
+                | _ ->
+                    unsupported
+                      "a computed function cannot be passed to this function; \
+                       write fun ... -> ... here"
+              in
+              let closure =
+                {
+                  definition = callee;
+                  scheme = given.exp_type;
+                  captured = lazy written_in;
+                  meaning = Expanded earlier;
+                }
+              in
               let named id =
                 {
                   inner with
                   closures =
-                    Locals.add (Ident.unique_name id)
-                      {
-                        definition = given;
-                        scheme = given.exp_type;
-                        captured = lazy written_in;
-                        meaning = Expanded;
-                      }
-                      inner.closures;
+                    Locals.add (Ident.unique_name id) closure inner.closures;
                 }
               in
               ( Option.fold ~none:inner ~some:named
                   (Pattern_name.of_pattern source),
-                None )
+                before )
           | (Source _ | Lowered _), _ ->
               let argument = value argument in
               let inner, pattern = pattern t inner source in
-              (inner, Some (pattern, argument)))
+              (inner, [ (pattern, argument) ]))
       | _ ->
           fail env param.fp_loc "unsupported_parameter"
             "optional parameters are not supported"
@@ -941,7 +949,7 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
           let cases = List.map (case t inner) cases in
           { desc = Match (scrutinee, cases); ty; span = Reject.span loc }
     in
-    match List.filter_map Fun.id bindings with
+    match List.concat bindings with
     | [] -> body
     | bindings -> { body with desc = Let (bindings, body) }
   in
@@ -952,7 +960,7 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
         (Printf.sprintf "%s needs exactly %d arguments here" name expected)
   in
   match (callee.exp_desc, callee.exp_extra) with
-  | Texp_function _, [] -> expand env callee
+  | Texp_function _, [] -> expand env callee arguments
   | Texp_apply _, [] -> (
       match Compat.application callee with
       | Some (callee, earlier) ->
@@ -1027,9 +1035,10 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
                 ty;
                 span = Reject.span location;
               }
-          | Expanded, Texp_ident _, [] ->
-              call t captured location ty definition arguments
-          | Expanded, _, _ -> expand captured definition)
+          | Expanded earlier, Texp_ident _, [] ->
+              call t captured location ty definition (earlier @ arguments)
+          | Expanded earlier, _, _ ->
+              expand captured definition (earlier @ arguments))
       | None -> (
           match target () with
           | Standard name -> standard t env location ty name arguments
@@ -1052,7 +1061,7 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
                   "recursion"
                   (binding.qualified ^ " is recursive and takes a function");
               t.names <- binding.qualified :: t.names;
-              expand inner binding.definition.vb_expr
+              expand inner binding.definition.vb_expr arguments
           | Binding binding ->
               let id =
                 define t env location binding
@@ -1069,41 +1078,26 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
               }))
   | _ -> unsupported "only direct calls to named functions are supported"
 
-and callback t env location ty argument =
-  let unsupported message = fail env location "unsupported_call" message in
-  match argument with
-  | Lowered _ -> unsupported "this function argument is not supported"
-  | Source (env, source) -> (
-      match (Compat.application source, source.exp_extra) with
-      | Some (callee, earlier), [] ->
-          let once (label, argument) =
-            match ((label : Asttypes.arg_label), argument) with
-            | (Nolabel | Labelled _), Some source -> (
-                match is_function env.scope source with
-                | `Function -> (None, Source (env, source))
-                | `Data ->
-                    let value = lower t env source in
-                    let binder = fresh t "given" in
-                    ( Some (Expr.Bind binder, value),
-                      Lowered { value with desc = Variable binder } ))
-            | _ -> unsupported "this partial application is not supported"
-          in
-          let before, earlier = List.split (List.map once earlier) in
-          {
-            before = List.filter_map Fun.id before;
-            call =
-              (fun values ->
-                call t env location ty callee
-                  (earlier @ List.map (fun value -> Lowered value) values));
-          }
-      | _ ->
-          {
-            before = [];
-            call =
-              (fun values ->
-                call t env location ty source
-                  (List.map (fun value -> Lowered value) values));
-          })
+and partial t env location (source : Typedtree.expression) =
+  match (Compat.application source, source.exp_extra) with
+  | Some (callee, earlier), [] ->
+      let once (label, argument) =
+        match ((label : Asttypes.arg_label), argument) with
+        | (Nolabel | Labelled _), Some source -> (
+            match is_function env.scope source with
+            | `Function -> (None, Source (env, source))
+            | `Data ->
+                let value = lower t env source in
+                let binder = fresh t "given" in
+                ( Some (Expr.Bind binder, value),
+                  Lowered { value with desc = Variable binder } ))
+        | _ ->
+            fail env location "unsupported_call"
+              "this partial application is not supported"
+      in
+      let before, earlier = List.split (List.map once earlier) in
+      { before = List.filter_map Fun.id before; callee; earlier }
+  | _ -> { before = []; callee = source; earlier = [] }
 
 and standard t env location ty name arguments : Expr.t =
   let unsupported message = fail env location "unsupported_call" message in
@@ -1133,11 +1127,18 @@ and standard t env location ty name arguments : Expr.t =
     | bindings -> { body with desc = Let (bindings, body) }
   in
   let using ty argument body =
-    let { before; call } = callback t env location ty argument in
-    let body : Expr.t = body call in
-    match before with
-    | [] -> body
-    | before -> { body with desc = Let (before, body) }
+    match argument with
+    | Lowered _ -> unsupported "this function argument is not supported"
+    | Source (env, source) -> (
+        let { before; callee; earlier } = partial t env location source in
+        let given values =
+          call t env location ty callee
+            (earlier @ List.map (fun value -> Lowered value) values)
+        in
+        let body : Expr.t = body given in
+        match before with
+        | [] -> body
+        | before -> { body with desc = Let (before, body) })
   in
   let result_of argument =
     match argument with
@@ -1782,6 +1783,75 @@ and standard t env location ty name arguments : Expr.t =
                 every (fun item -> negate (has item b)) (contents a)
             | _ -> equal (contents a) (contents b))
         | _ -> unsupported "this call is not supported")
+  | "List.init", [ count; f ] ->
+      several [ count ] (function
+        | [ count ] ->
+            let made =
+              using
+                (match ty with
+                | List ty -> ty
+                | _ -> unsupported "this list is not supported")
+                f
+                (fun f ->
+                  fold (make (Ty.List Int) (Indices count)) (empty ty)
+                    (fun reached index -> append reached (single (f [ index ]))))
+            in
+            branch
+              (holds Less count (integer 0))
+              (raising ty "Invalid_argument" [ text name ])
+              made
+        | _ -> unsupported "this call is not supported")
+  | ("List.take" | "List.drop"), [ count; list ] ->
+      several [ count; list ] (function
+        | [ count; list ] -> (
+            let early, late =
+              match name with
+              | "List.take" ->
+                  ( (fun reached item -> append reached (single item)),
+                    fun reached _ -> reached )
+              | _ ->
+                  ( (fun reached _ -> reached),
+                    fun reached item -> append reached (single item) )
+            in
+            let kept =
+              numbered list (empty ty) (fun index reached item ->
+                  branch (holds Less index count) (early reached item)
+                    (late reached item))
+            in
+            match Compat.negative_count with
+            | `Counts_as_zero -> kept
+            | `Raises ->
+                branch
+                  (holds Less count (integer 0))
+                  (raising ty "Invalid_argument" [ text name ])
+                  kept)
+        | _ -> unsupported "this call is not supported")
+  | ("List.take_while" | "List.drop_while"), [ f; list ] ->
+      using Bool f (fun f ->
+          let list = value list in
+          let state holding kept =
+            make (Ty.Tuple [ Bool; list.ty ]) (Tuple [ holding; kept ])
+          in
+          pair
+            (fold list
+               (state (truth true) (empty list.ty))
+               (fun reached item ->
+                 pair reached (fun holding kept ->
+                     let more = append kept (single item) in
+                     let early, late =
+                       match name with
+                       | "List.take_while" -> (more, kept)
+                       | _ -> (kept, more)
+                     in
+                     branch
+                       (conjunction holding (f [ item ]))
+                       (state (truth true) early)
+                       (state (truth false) late))))
+            (fun _ kept -> kept))
+  | ("abs" | "Int.abs"), [ a ] ->
+      several [ a ] (function
+        | [ a ] -> branch (holds Less a (integer 0)) (build (Negate a)) a
+        | _ -> unsupported "this call is not supported")
   | "List.is_empty", [ list ] ->
       let list = value list in
       build (Compare (Equal, list, empty list.ty))
@@ -2005,41 +2075,49 @@ and activate env ~label ~definition_key instance =
 
 and captured_by closure =
   let closures = ref [] and locals = ref [] in
+  let keep local =
+    if
+      not (List.exists (fun other -> other.binder.id = local.binder.id) !locals)
+    then locals := local :: !locals
+  in
   let rec visit closure =
     if not (List.memq closure !closures) then (
       closures := closure :: !closures;
-      let env = Lazy.force closure.captured in
-      let used = function
-        | Path.Pident id ->
-            let name = Ident.unique_name id in
-            Option.iter
-              (fun local ->
-                if
-                  not
-                    (List.exists
-                       (fun other -> other.binder.id = local.binder.id)
-                       !locals)
-                then locals := local :: !locals)
-              (Locals.find_opt name env.locals);
-            Option.iter visit (Locals.find_opt name env.closures)
-        | _ -> ()
-      in
-      let iterator =
-        {
-          Tast_iterator.default_iterator with
-          expr =
-            (fun self source ->
-              (match source.exp_desc with
-              | Texp_ident (path, _, _) -> used path
-              | _ -> ());
-              Tast_iterator.default_iterator.expr self source);
-          binding_op =
-            (fun self source ->
-              used source.bop_op_path;
-              Tast_iterator.default_iterator.binding_op self source);
-        }
-      in
-      iterator.expr iterator closure.definition)
+      visit_expression (Lazy.force closure.captured) closure.definition;
+      match closure.meaning with
+      | Recursive _ -> ()
+      | Expanded earlier ->
+          List.iter
+            (function
+              | Source (env, source) -> visit_expression env source
+              | Lowered { desc = Variable binder; ty; _ } ->
+                  keep { binder; holds = ty }
+              | Lowered _ -> ())
+            earlier)
+  and visit_expression env source =
+    let used = function
+      | Path.Pident id ->
+          let name = Ident.unique_name id in
+          Option.iter keep (Locals.find_opt name env.locals);
+          Option.iter visit (Locals.find_opt name env.closures)
+      | _ -> ()
+    in
+    let iterator =
+      {
+        Tast_iterator.default_iterator with
+        expr =
+          (fun self source ->
+            (match source.exp_desc with
+            | Texp_ident (path, _, _) -> used path
+            | _ -> ());
+            Tast_iterator.default_iterator.expr self source);
+        binding_op =
+          (fun self source ->
+            used source.bop_op_path;
+            Tast_iterator.default_iterator.binding_op self source);
+      }
+    in
+    iterator.expr iterator source
   in
   visit closure;
   List.rev !locals

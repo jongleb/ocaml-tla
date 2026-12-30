@@ -2,7 +2,7 @@ type t =
   | Unit
   | Bool
   | Int
-  | String  (** Opaque: compared for equality only. *)
+  | String  (** Opaque: compared only. *)
   | Float  (** Opaque: never looked at. *)
   | Opaque of opaque
   | List of t
@@ -13,6 +13,7 @@ type t =
   | Row of case * case list  (** A polymorphic variant, sorted by tag. *)
   | Record of record
   | Tuple of t list
+  | Collection of collection
 
 and opaque = {
   opaque_key : string;  (** Identity of the declaration. *)
@@ -42,6 +43,17 @@ and record = {
   fields : (string * t) list;
 }
 
+and collection = {
+  collection_key : string;  (** Identity of the functor application. *)
+  collection_name : string;
+  keys : keys;
+  holds : holds;
+}
+(** A map or a set of the standard library. *)
+
+and keys = Integer_keys | String_keys
+and holds = Elements | Bindings of t
+
 (** What gives a type more values than can be listed. *)
 type source = Integers | Strings | Lists | Hidden
 
@@ -66,3 +78,11 @@ val enumerate : values:(source -> Value.t list) -> t -> Value.t list
 
 val hidden_part : t -> string option
 (** The first [Float] or [Opaque] type inside, by name. *)
+
+val collection_part : t -> string option
+(** The first map or set inside, by name. *)
+
+val key_type : keys -> t
+
+val item : collection -> t
+(** An element, or a pair of a key and its value. *)

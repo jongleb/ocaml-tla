@@ -132,7 +132,9 @@ let lowering =
                  (fun (constructor : Types.constructor_declaration) ->
                    String.equal (Ident.name constructor.cd_id) name)
                  constructors)
-        | Hidden { type_name = name; _ } | Predefined name ->
+        | Hidden { type_name = name; _ }
+        | Predefined name
+        | Collected { made = { label = name; _ }; _ } ->
             Error (name ^ " has no inline record")
         | Unknown_type reason -> Error reason)
     | Tconstr (path, arguments, _) ->
@@ -170,6 +172,21 @@ let lowering =
     | Predefined "list", [ ty ] -> Ok (List ty)
     | Predefined "result", [ ok; error ] -> Ok (Result { ok; error })
     | Predefined name, _ -> Error (name ^ " is outside the supported subset")
+    | Collected { made; shape; keys }, _ -> (
+        let collection holds =
+          Ok
+            (Ty.Collection
+               {
+                 collection_key = made.application;
+                 collection_name = made.label ^ ".t";
+                 keys;
+                 holds;
+               })
+        in
+        match (shape, arguments) with
+        | Sets, [] -> collection Elements
+        | Maps, [ held ] -> collection (Bindings held)
+        | (Sets | Maps), _ -> Error (made.label ^ ".t needs type arguments"))
     | Unknown_type reason, _ -> Error reason
     | Declared declared, _ -> declaration visiting declared arguments
     | Hidden { type_key; type_name; declared_in; _ }, _ ->
@@ -322,7 +339,7 @@ let rec arrows t =
           match arrows { scope; expression } with
           | { arguments = []; _ } -> { arguments = []; result = t }
           | expanded -> expanded)
-      | Declared _ | Hidden _ | Predefined _ | Unknown_type _ ->
+      | Declared _ | Hidden _ | Predefined _ | Collected _ | Unknown_type _ ->
           { arguments = []; result = t })
   | _ -> { arguments = []; result = t }
 
@@ -352,6 +369,9 @@ let instantiate ~scheme:schemes ~outer instance =
         in
         match (Program.type_ schemes.scope a, Program.type_ from.scope b) with
         | Predefined a, Predefined b when String.equal a b -> inside ()
+        | Collected a, Collected b
+          when String.equal a.made.application b.made.application ->
+            inside ()
         | (Declared a, Declared b | Hidden a, Hidden b)
           when String.equal a.type_key b.type_key ->
             inside ()
@@ -405,7 +425,7 @@ let compare_state ~state ~identity t =
     match (state : Ty.t) with
     | Variant _ | Sum _ | Record _ -> true
     | Unit | Bool | Int | String | Float | Opaque _ | List _ | Option _
-    | Result _ | Row _ | Tuple _ -> (
+    | Result _ | Row _ | Tuple _ | Collection _ -> (
         match Types.get_desc t.expression with
         | Tconstr (path, _, _) ->
             Option.equal String.equal identity
@@ -466,7 +486,9 @@ let rec carried t =
             },
           [] ) ->
           carried { scope; expression }
-      | (Declared _ | Hidden _ | Predefined _ | Unknown_type _), _ -> Nothing)
+      | (Declared _ | Hidden _ | Predefined _ | Collected _ | Unknown_type _), _
+        ->
+          Nothing)
   | _ -> Nothing
 
 let rec variables ~rows t =

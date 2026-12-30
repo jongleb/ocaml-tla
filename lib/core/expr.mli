@@ -42,6 +42,8 @@ and desc =
       item : binder;
       step : t;
     }
+  | Items of t  (** The contents of a map or set, in order. *)
+  | Collect of t  (** Builds one from a sorted list without repeated keys. *)
   | Tuple of t list
   | Record of (string * t) list
   | Update of t * (string * t) list

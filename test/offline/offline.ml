@@ -347,7 +347,7 @@ let unsupported =
     case "or patterns over exceptions" "[unsupported_pattern]"
       "let keep s = match s.n with 0 | exception Not_found -> s | _ -> s";
     case "comparing floats" "compares values with a float inside"
-      "let keep s = if Some 1.5 = None then s else { n = s.n }";
+      "let keep s = if Some 1.5 = Some 2. then s else { n = s.n }";
     case "ordering floats" "compares values with a float inside"
       "let keep s = if 1.5 < 2. then s else { n = s.n }";
     case "looking for floats" "compares values with a float inside"
@@ -380,15 +380,33 @@ let unsupported =
       "let keep s = let _ = 'x' in { n = s.n }";
     case "string building" "Stdlib.(^)"
       "let keep s = if \"a\" ^ \"b\" = \"ab\" then s else { n = s.n }";
-    case "ordering on strings" "ordering is supported on int only"
-      "let keep s = if \"a\" < \"b\" then s else { n = s.n }";
+    case "a map with keys of another type" "keys are not int or string"
+      "module Keys = Map.Make (struct type t = bool let compare = compare end)\n\
+       let keep s = if Keys.is_empty Keys.empty then s else { n = s.n }";
+    case "a set in an order of its own" "keys are not int or string"
+      "module Down = Set.Make (struct type t = int let compare a b = compare b \
+       a end)\n\
+       let keep s = if Down.mem s.n Down.empty then s else { n = s.n }";
+    case "equality of maps" "compare its bindings or elements"
+      "module Keys = Map.Make (String)\n\
+       let keep s = if Keys.singleton \"a\" 1 = Keys.empty then s else { n = \
+       s.n }";
+    case "a lookup that raises" "Stdlib.Map.Make.find is not supported"
+      "module Keys = Map.Make (Int)\n\
+       let keep s = { n = Keys.find s.n (Keys.singleton 0 0) }";
+    case "a computed position" "List.nth_opt needs a position"
+      "let keep s = if List.nth_opt [ 1 ] s.n = None then s else { n = s.n }";
+    case "dropping items that are only equal to some order"
+      "List.sort_uniq needs a plain compare"
+      "let compare (a, _) (b, _) = Int.compare a b\n\
+       let keep s = { n = List.length (List.sort_uniq compare [ (s.n, 1) ]) }";
     case "other list functions" "Stdlib.List.nth"
       "let keep s = { n = List.nth [ s.n ] 0 }";
     case "optional arguments" "optional"
       "let f ?(by = 1) n = n + by\nlet keep s = { n = f s.n }";
     case "functions in data" "[unsupported_"
       "let both = ((fun n -> n), 1)\nlet keep s = { n = fst both s.n }";
-    case "ordering on variants" "ordering is supported on int only"
+    case "ordering on variants" "ordering is supported on int and string only"
       "let keep s = if true < false then s else { n = s.n }";
     case "partial application" "[unsupported_"
       "let add a b = a + b\nlet keep s = let f = add 1 in { n = f s.n }";
@@ -546,7 +564,7 @@ let unsupported =
       (around "let keep s = { n = s.n }\nlet () = assert (1 = 2)")
       [ "[unsafe_initialization]"; "an assertion fails" ];
     rejects "T08 functor application at startup"
-      (around "let keep s = { n = s.n }\nmodule S = Set.Make (Int)")
+      (around "let keep s = { n = s.n }\nmodule S = Hashtbl.Make (Int)")
       [ "[unsafe_initialization]"; "functor" ];
     accepts "harmless constants at startup"
       (around

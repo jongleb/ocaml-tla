@@ -471,3 +471,106 @@ module Version = struct
   let[@tla.step] moves before after = after.number = next before || (after.number = before.number && after.dirty)
   let[@tla.invariant] small s = s.number <= 3
 end
+
+module Shelf = struct
+  module Names = Map.Make (String)
+
+  module Marks = Set.Make (struct
+    type t = int
+
+    let compare = Int.compare
+  end)
+
+  type box = { size : int; marks : Marks.t }
+  type t = { boxes : box Names.t; log : string list }
+
+  let init = { boxes = Names.empty; log = [] }
+  let[@tla.ignore] note s text = { s with log = (if List.length s.log < 2 then text :: s.log else s.log) }
+
+  let put s name size = { s with boxes = Names.add name { size; marks = Marks.singleton size } s.boxes }
+  [@@tla.domain ("name", [ "b"; "a"; "c d" ])] [@@tla.domain ("size", [ 2; 1 ])]
+
+  let drop s name = { s with boxes = Names.remove name s.boxes } [@@tla.domain ("name", [ "a"; "zz" ])]
+
+  let mark s =
+    let grow = function Some box -> Some { box with marks = Marks.add 3 (Marks.add 0 box.marks) } | None -> None in
+    { s with boxes = Names.update "b" grow s.boxes }
+
+  let swap s =
+    match Names.find_opt "a" s.boxes with
+    | Some { size = 2; _ } -> { s with boxes = Names.update "a" (fun _ -> None) s.boxes }
+    | Some box -> { s with boxes = Names.update "b" (fun _ -> Some box) s.boxes }
+    | None -> s
+
+  let tell s = if Names.is_empty s.boxes then s else note s (Names.fold (fun name { size; _ } last -> if size = 1 then name else last) s.boxes "-")
+  let[@tla.invariant] few s = Names.cardinal s.boxes <= 3
+  let[@tla.invariant] first s = match Names.min_binding_opt s.boxes with Some (name, _) -> Names.for_all (fun other _ -> name <= other) s.boxes | None -> Names.bindings s.boxes = []
+  let[@tla.invariant] marked s = Names.for_all (fun _ box -> Marks.mem box.size box.marks) s.boxes
+end
+
+module Tallies = struct
+  module Counts = Map.Make (Int)
+  module Seen = Set.Make (Int)
+
+  type t = { counts : int Counts.t; seen : Seen.t; kept : (int * int) list; best : int option }
+
+  let init = { counts = Counts.of_list [ (2, 5); (0, 1); (2, 0) ]; seen = Seen.of_list [ 3; 1; 3 ]; kept = []; best = None }
+
+  let bump s = { s with counts = Counts.filter_map (fun key n -> if n > 2 then None else Some (n + key)) s.counts }
+  let shift s = { s with counts = Counts.mapi (fun key n -> if key = 0 then 0 else n) (Counts.map (fun n -> min 3 (n + 1)) s.counts) }
+  let refill s = { s with counts = Counts.add 1 1 (Counts.filter (fun key _ -> key <> 2) s.counts) }
+
+  let mix s =
+    let odd = Seen.filter (fun n -> n = 1 || n = 3) s.seen in
+    let moved = Seen.map (fun n -> if n > 2 then 0 else n + 1) s.seen in
+    { s with seen = Seen.union (Seen.diff s.seen odd) (Seen.inter moved (Seen.of_list [ 0; 1; 2; 3 ])) }
+
+  let keep s = { s with kept = Counts.bindings s.counts; best = Option.map snd (Counts.max_binding_opt s.counts) }
+
+  let clean s =
+    if Seen.subset (Seen.singleton 0) s.seen && not (Seen.disjoint s.seen (Seen.singleton 2)) then { s with seen = Seen.remove 2 (Seen.add 1 s.seen); kept = [] }
+    else if Seen.equal s.seen Seen.empty || Seen.exists (fun n -> n = 2) s.seen then { s with seen = Seen.add (Seen.cardinal s.seen) s.seen }
+    else { s with best = Seen.fold (fun n sum -> Some (n + Option.value ~default:0 sum)) s.seen None }
+
+  let[@tla.invariant] small s = Counts.for_all (fun _ n -> n < 9) s.counts && Seen.for_all (fun n -> n < 4) s.seen
+end
+
+module Ranking = struct
+  type player = { name : string; score : int }
+  type t = { players : player list; told : string list; place : int option }
+
+  let init = { players = [ { name = "bo"; score = 1 }; { name = "al"; score = 0 }; { name = "cy"; score = 1 } ]; told = []; place = None }
+  let by_score a b = Int.compare b.score a.score
+  let sort s = { s with players = List.sort by_score s.players }
+  let by_name s = { s with players = List.stable_sort (fun a b -> String.compare a.name b.name) s.players }
+  let win s = { s with players = List.mapi (fun i p -> if i = 1 && p.score < 2 then { p with score = p.score + 1 } else p) s.players }
+  let shuffle s = let high, low = List.partition (fun p -> p.score > 0 && p.name < "c") s.players in { s with players = low @ high }
+
+  let tell s =
+    let named wanted = List.find_map (fun p -> if p.score = wanted then Some p.name else None) s.players in
+    let told = List.concat [ Option.to_list (named 2); Option.to_list (Option.join (Some (named 0))) ] in
+    { s with told = List.sort_uniq String.compare ("bo" :: told) }
+
+  let find s = { s with place = List.find_index (fun p -> p.name = "al") s.players }
+  let trim s = { s with told = List.filteri (fun i _ -> i > 0) s.told; place = Option.map (fun p -> p.score) (List.nth_opt s.players 2) }
+  let turn s = { s with told = List.rev_append s.told [] }
+
+  let check s =
+    List.iter (fun p -> assert (p.score < 3)) s.players;
+    Option.iter (fun place -> assert (place < 3)) s.place;
+    s
+
+  let[@tla.invariant] three s = List.length s.players = 3 && min "b" "a" = "a"
+end
+
+module Merged = struct
+  module Counts = Map.Make (Int)
+
+  type t = { counts : int Counts.t }
+
+  let init = { counts = Counts.singleton 2 1 }
+  let both key ours theirs = if ours = theirs then None else Some (max 0 (min 3 (ours + theirs - key)))
+  let left s = { counts = Counts.union both s.counts (Counts.of_list [ (3, 1); (0, 2); (1, 2) ]) }
+  let right s = { counts = Counts.union (fun _ ours _ -> Some ours) (Counts.of_list [ (4, 0); (2, 3) ]) s.counts }
+  let[@tla.invariant] known s = Counts.cardinal s.counts <= 5
+end

@@ -16,6 +16,7 @@ type t =
   | At of t * t
   | Iterate of { name : string; index : string; last : t; body : t }
   | Set of t list
+  | Function of { index : string; domain : t; body : t }
   | Exists of (string * t) list * t
   | Always of { action : t; unless_same : string }
 
@@ -60,6 +61,9 @@ let rec print ppf expression =
       fprintf ppf "@[<v>(LET @[<hov 2>%s[%s \\in 0..%a] ==@ %a@]@ IN  %s[%a])@]"
         name index print last print body name print last
   | Set items -> fprintf ppf "@[<hov 1>{%a}@]" (commas print) items
+  | Function { index; domain; body } ->
+      fprintf ppf "@[<hov 1>[%s \\in %a |->@ %a]@]" index print domain print
+        body
   | Exists (bounds, body) ->
       let bound ppf (name, set) = fprintf ppf "%s \\in %a" name print set in
       fprintf ppf "@[<hov 2>(\\E %a :@ %a)@]" (commas bound) bounds print body

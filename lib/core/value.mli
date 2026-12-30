@@ -11,7 +11,12 @@ type t =
       (** Of a type in which some constructor carries data. *)
   | Tuple of t list
   | Record of (string * t) list  (** Fields in declaration order. *)
+  | Set of t list  (** Sorted, without duplicates. *)
+  | Map of (t * t) list  (** Sorted by key, without duplicate keys. *)
 
 val to_ocaml : t -> string
 val to_argument : t -> string
 val to_json : t -> Yojson.Safe.t
+
+val strings : t -> string list
+(** Every string inside. *)

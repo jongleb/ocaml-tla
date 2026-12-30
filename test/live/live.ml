@@ -389,6 +389,35 @@ let () =
           };
         checked
           {
+            title = "each item goes to one side of a partition";
+            source =
+              "type t = { all : float list; yes : int; no : int }\n\
+               let init = { all = [ 1.; 2. ]; yes = 0; no = 2 }\n\
+               let split s =\n\
+               let yes, no = List.partition (fun x -> (x > 1.) [@tla.either]) \
+               s.all in\n\
+               { s with yes = List.length yes; no = List.length no }\n\
+               let[@tla.invariant] whole s = s.yes + s.no = 2";
+            arguments = [];
+            code = 0;
+            says = [ "3 distinct" ];
+          };
+        checked
+          {
+            title = "maps in the JSON report";
+            source =
+              "module Names = Map.Make (String)\n\
+               type t = { held : int Names.t }\n\
+               let init = { held = Names.empty }\n\
+               let put s name = { held = Names.add name 1 s.held }\n\
+               [@@tla.domain (\"name\", [ \"b\"; \"a\" ])]\n\
+               let[@tla.invariant] one s = Names.cardinal s.held < 2";
+            arguments = [ "--json" ];
+            code = 1;
+            says = [ "[ \"a\", 1 ], [ \"b\", 1 ]" ];
+          };
+        checked
+          {
             title = "a list longer than its choices is inconclusive";
             source =
               "type t = { items : float list; n : int }\n\

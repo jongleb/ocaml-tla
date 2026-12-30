@@ -398,6 +398,8 @@ and translate t env (source : Typedtree.expression) : Expr.t =
               build (invoke t id [])
           | Standard _ when Ty.equal ty Float ->
               build (Constant (Opaque (Ty.to_string ty)))
+          | Standard "Map.Make.empty" -> build (Constant (Map []))
+          | Standard "Set.Make.empty" -> build (Constant (Set []))
           | Standard name -> unsupported ("Stdlib." ^ name ^ " is")
           | Unresolved reason ->
               fail env location "unresolved_value"
@@ -481,7 +483,7 @@ and translate t env (source : Typedtree.expression) : Expr.t =
           | _ -> unsupported "this constructor is")
       | Opaque { opaque_name; _ } ->
           unsupported ("building the opaque " ^ opaque_name ^ " is")
-      | Int | String | Float | Record _ | Row _ | Tuple _ ->
+      | Int | String | Float | Record _ | Row _ | Tuple _ | Collection _ ->
           unsupported "this constructor is")
   | Texp_variant (tag, payload) ->
       build
@@ -1092,35 +1094,184 @@ and standard t env location ty name arguments : Expr.t =
     fold list (truth false) (fun reached item ->
         make Ty.Bool (Or (reached, holds item)))
   in
-  let first list found =
+  let search ty list found =
     fold list (none ty) (fun reached item ->
         on_option reached ~none:(found item) ~some:(fun _ -> reached))
   in
+  let first list found = search ty list found in
   let compare comparison a b =
-    Option.iter
-      (fun name ->
-        unsupported
-          (Printf.sprintf
-             "this compares values with a %s inside, which the model does not \
-              know; add (...) [@tla.either] to try both answers"
-             name))
-      (Ty.hidden_part a.Expr.ty);
+    let bare (side : Expr.t) =
+      match side.desc with
+      | Constant (List []) | Construct { arguments = []; _ } -> true
+      | _ -> false
+    in
+    let refuse part explain =
+      if not (List.exists bare [ a; b ]) then
+        Option.iter
+          (fun name ->
+            unsupported
+              (Printf.sprintf "this compares values with a %s inside%s" name
+                 explain))
+          (part a.Expr.ty)
+    in
+    refuse Ty.hidden_part
+      ", which the model does not know; add (...) [@tla.either] to try both \
+       answers";
+    refuse Ty.collection_part
+      "; = depends on how a map or set was built, so compare its bindings or \
+       elements";
     match ((comparison : Expr.comparison), a.Expr.ty) with
-    | (Equal | Different), _ | _, Ty.Int -> build (Compare (comparison, a, b))
+    | (Equal | Different), _ | _, (Ty.Int | String) ->
+        build (Compare (comparison, a, b))
     | (Less | Less_equal | Greater | Greater_equal), _ ->
-        unsupported "ordering is supported on int only"
+        unsupported "ordering is supported on int and string only"
   in
   let equal a b = { (compare Expr.Equal a b) with ty = Bool } in
   let extremum comparison a b =
     several [ a; b ] (function
       | [ { ty = Float; _ }; _ ] -> unseen location Ty.Float []
-      | [ a; b ] when Ty.equal a.ty Int -> branch (compare comparison a b) a b
-      | _ -> unsupported "ordering is supported on int only")
+      | [ ({ ty = Int | String; _ } as a); b ] ->
+          branch { (compare comparison a b) with ty = Bool } a b
+      | _ -> unsupported "ordering is supported on int and string only")
   in
   let both a b body =
     let a = value a in
     let b = value b in
     body a b
+  in
+  let holds comparison a b = { (compare comparison a b) with ty = Bool } in
+  let integer n = make Ty.Int (Constant (Int (literal env location n))) in
+  let ordered a b =
+    branch (holds Less a b) (integer (-1))
+      (branch (equal a b) (integer 0) (integer 1))
+  in
+  let unit = make Ty.Unit (Constant Unit) in
+  let negate condition = make Ty.Bool (Not condition) in
+  let conjunction a b = make Ty.Bool (And (a, b)) in
+  let kept keep list =
+    fold list (empty list.Expr.ty) (fun reached item ->
+        branch (keep item) (append reached (single item)) reached)
+  in
+  let numbered list initial step =
+    let ticks = Ty.List Unit in
+    pair
+      (fold list
+         (make
+            (Ty.Tuple [ ticks; initial.Expr.ty ])
+            (Tuple [ empty ticks; initial ]))
+         (fun reached item ->
+           pair reached (fun seen reached ->
+               let next : Expr.t =
+                 step (make Ty.Int (Length seen)) reached item
+               in
+               make
+                 (Ty.Tuple [ ticks; next.ty ])
+                 (Tuple [ append seen (single unit); next ]))))
+      (fun _ reached -> reached)
+  in
+  let split keep list =
+    let halves yes no = make ty (Tuple [ yes; no ]) in
+    fold list
+      (halves (empty list.Expr.ty) (empty list.ty))
+      (fun reached item ->
+        pair reached (fun yes no ->
+            branch (keep item)
+              (halves (append yes (single item)) no)
+              (halves yes (append no (single item)))))
+  in
+  let sorted ~same by list =
+    let insert reached item =
+      let state = Ty.Tuple [ Bool; list.Expr.ty ] in
+      let place placed kept = make state (Tuple [ placed; kept ]) in
+      pair
+        (fold reached
+           (place (truth false) (empty list.ty))
+           (fun state other ->
+             pair state (fun placed kept ->
+                 branch
+                   (conjunction (negate placed)
+                      (holds Greater (by [ other; item ]) (integer 0)))
+                   (place (truth true)
+                      (append (append kept (single item)) (single other)))
+                   (place placed (append kept (single other))))))
+        (fun placed kept -> branch placed kept (append kept (single item)))
+    in
+    fold list (empty list.ty) (fun reached item ->
+        match same with
+        | `Keep -> insert reached item
+        | `Drop ->
+            branch
+              (any
+                 (fun other -> equal (by [ other; item ]) (integer 0))
+                 reached)
+              reached (insert reached item))
+  in
+  let contents (collection : Expr.t) =
+    match collection.ty with
+    | Collection held -> make (Ty.List (Ty.item held)) (Items collection)
+    | _ -> unsupported "this map or set is not supported"
+  in
+  let collect ty list = make ty (Collect list) in
+  let key (item : Expr.t) =
+    match item.ty with Tuple _ -> pair item (fun key _ -> key) | _ -> item
+  in
+  let where test collection =
+    collect collection.Expr.ty (kept test (contents collection))
+  in
+  let without wanted collection =
+    where (fun item -> negate (equal wanted (key item))) collection
+  in
+  let insert item collection =
+    let beside comparison =
+      kept
+        (fun other -> holds comparison (key other) (key item))
+        (contents collection)
+    in
+    collect collection.Expr.ty
+      (append (append (beside Less) (single item)) (beside Greater))
+  in
+  let has wanted collection =
+    any (fun item -> equal wanted (key item)) (contents collection)
+  in
+  let lookup wanted collection =
+    let held =
+      match collection.Expr.ty with
+      | Collection { holds = Bindings held; _ } -> held
+      | _ -> unsupported "this map is not supported"
+    in
+    search (Ty.Option held) (contents collection) (fun item ->
+        pair item (fun key found ->
+            branch (equal wanted key) (some found) (none (Ty.Option held))))
+  in
+  let binding key held =
+    make (Ty.Tuple [ key.Expr.ty; held.Expr.ty ]) (Tuple [ key; held ])
+  in
+  let nothing ty =
+    make ty
+      (Constant
+         (match ty with
+         | Ty.Collection { holds = Bindings _; _ } -> Map []
+         | _ -> Set []))
+  in
+  let gather ty list item =
+    fold list (nothing ty) (fun reached given ->
+        several
+          [ Lowered (item given) ]
+          (function
+            | [ item ] -> insert item reached
+            | _ -> unsupported "this call is not supported"))
+  in
+  let rebuilt collection item =
+    collect ty
+      (fold (contents collection)
+         (empty
+            (match ty with
+            | Ty.Collection held -> Ty.List (Ty.item held)
+            | _ -> unsupported "this map is not supported"))
+         item)
+  in
+  let every test list =
+    fold list (truth true) (fun reached item -> conjunction reached (test item))
   in
   match (name, arguments) with
   | "+", [ a; b ] ->
@@ -1151,6 +1302,191 @@ and standard t env location ty name arguments : Expr.t =
   | "List.rev", [ list ] -> reversed (value list)
   | "List.cons", [ item; list ] ->
       both item list (fun item list -> append (single item) list)
+  | ("String.compare" | "Int.compare" | "compare"), [ a; b ] ->
+      several [ a; b ] (function
+        | [ ({ ty = Int | String; _ } as a); b ] -> ordered a b
+        | _ -> unsupported "compare is supported on int and string only")
+  | "List.find_map", [ f; list ] ->
+      using ty f (fun f -> first (value list) (fun item -> f [ item ]))
+  | "List.mapi", [ f; list ] ->
+      using (result_of f) f (fun f ->
+          numbered (value list) (empty ty) (fun index reached item ->
+              append reached (single (f [ index; item ]))))
+  | "List.filteri", [ f; list ] ->
+      using Bool f (fun f ->
+          let list = value list in
+          numbered list (empty list.ty) (fun index reached item ->
+              branch (f [ index; item ]) (append reached (single item)) reached))
+  | ("List.concat" | "List.flatten"), [ lists ] ->
+      fold (value lists) (empty ty) append
+  | "List.rev_append", [ a; b ] -> both a b (fun a b -> append (reversed a) b)
+  | "List.partition", [ f; list ] ->
+      using Bool f (fun f ->
+          several [ list ] (function
+            | [ list ] -> split (fun item -> f [ item ]) list
+            | _ -> unsupported "this call is not supported"))
+  | "List.nth_opt", [ list; position ] -> (
+      match value position with
+      | { desc = Constant (Int n); _ } as wanted when (n :> int) >= 0 ->
+          numbered (value list) (none ty) (fun index reached item ->
+              branch (equal index wanted) (some item) reached)
+      | _ ->
+          unsupported
+            "List.nth_opt needs a position written as a number, since a \
+             negative one raises")
+  | "List.find_index", [ f; list ] ->
+      using Bool f (fun f ->
+          numbered (value list) (none ty) (fun index reached item ->
+              on_option reached
+                ~none:(branch (f [ item ]) (some index) (none ty))
+                ~some:(fun _ -> reached)))
+  | "List.iter", [ f; list ] ->
+      using Unit f (fun f ->
+          fold (value list) unit (fun reached item ->
+              make Ty.Unit (Let ([ (Wildcard, reached) ], f [ item ]))))
+  | ("List.sort" | "List.stable_sort" | "List.fast_sort"), [ f; list ] ->
+      using Int f (fun f -> sorted ~same:`Keep f (value list))
+  | "List.sort_uniq", [ f; list ] -> (
+      match f with
+      | Source ({ scope; _ }, { exp_desc = Texp_ident (path, _, _); _ })
+        when match Program.value scope path with
+             | Standard _ -> true
+             | Binding _ | Unresolved _ -> false ->
+          using Int f (fun f -> sorted ~same:`Drop f (value list))
+      | _ ->
+          unsupported
+            "List.sort_uniq needs a plain compare function here, since it does \
+             not say which of two equal items it keeps")
+  | "Map.Make.is_empty", [ map ] | "Set.Make.is_empty", [ map ] ->
+      let items = contents (value map) in
+      build (Compare (Equal, items, empty items.ty))
+  | "Map.Make.cardinal", [ map ] | "Set.Make.cardinal", [ map ] ->
+      build (Length (contents (value map)))
+  | ("Map.Make.bindings" | "Map.Make.to_list"), [ map ]
+  | ("Set.Make.elements" | "Set.Make.to_list"), [ map ] ->
+      contents (value map)
+  | "Map.Make.singleton", [ key; held ] ->
+      both key held (fun key held -> collect ty (single (binding key held)))
+  | "Set.Make.singleton", [ item ] -> collect ty (single (value item))
+  | "Map.Make.of_list", [ list ] | "Set.Make.of_list", [ list ] ->
+      gather ty (value list) Fun.id
+  | "Map.Make.add", [ key; held; map ] ->
+      several [ key; held; map ] (function
+        | [ key; held; map ] -> insert (binding key held) map
+        | _ -> unsupported "this call is not supported")
+  | "Set.Make.add", [ item; set ] ->
+      several [ item; set ] (function
+        | [ item; set ] -> insert item set
+        | _ -> unsupported "this call is not supported")
+  | "Map.Make.remove", [ key; map ] | "Set.Make.remove", [ key; map ] ->
+      several [ key; map ] (function
+        | [ key; map ] -> without key map
+        | _ -> unsupported "this call is not supported")
+  | "Map.Make.mem", [ key; map ] | "Set.Make.mem", [ key; map ] ->
+      several [ key; map ] (function
+        | [ key; map ] -> has key map
+        | _ -> unsupported "this call is not supported")
+  | "Map.Make.find_opt", [ key; map ] ->
+      several [ key; map ] (function
+        | [ key; map ] -> lookup key map
+        | _ -> unsupported "this call is not supported")
+  | "Map.Make.update", [ key; f; map ] ->
+      using (result_of f) f (fun f ->
+          several [ key; map ] (function
+            | [ key; map ] ->
+                on_option
+                  (f [ lookup key map ])
+                  ~none:(without key map)
+                  ~some:(fun held -> insert (binding key held) map)
+            | _ -> unsupported "this call is not supported"))
+  | "Map.Make.map", [ f; map ] ->
+      using (result_of f) f (fun f ->
+          rebuilt (value map) (fun reached item ->
+              pair item (fun key held ->
+                  append reached (single (binding key (f [ held ]))))))
+  | "Map.Make.mapi", [ f; map ] ->
+      using (result_of f) f (fun f ->
+          rebuilt (value map) (fun reached item ->
+              pair item (fun key held ->
+                  append reached (single (binding key (f [ key; held ]))))))
+  | "Map.Make.filter_map", [ f; map ] ->
+      using (result_of f) f (fun f ->
+          rebuilt (value map) (fun reached item ->
+              pair item (fun key held ->
+                  on_option
+                    (f [ key; held ])
+                    ~none:reached
+                    ~some:(fun held ->
+                      append reached (single (binding key held))))))
+  | "Map.Make.filter", [ f; map ] ->
+      using Bool f (fun f ->
+          where
+            (fun item -> pair item (fun key held -> f [ key; held ]))
+            (value map))
+  | "Set.Make.filter", [ f; set ] ->
+      using Bool f (fun f -> where (fun item -> f [ item ]) (value set))
+  | "Set.Make.map", [ f; set ] ->
+      using (result_of f) f (fun f ->
+          gather ty (contents (value set)) (fun item -> f [ item ]))
+  | "Map.Make.exists", [ f; map ] ->
+      using Bool f (fun f ->
+          any
+            (fun item -> pair item (fun key held -> f [ key; held ]))
+            (contents (value map)))
+  | "Set.Make.exists", [ f; set ] ->
+      using Bool f (fun f ->
+          any (fun item -> f [ item ]) (contents (value set)))
+  | "Map.Make.for_all", [ f; map ] ->
+      using Bool f (fun f ->
+          every
+            (fun item -> pair item (fun key held -> f [ key; held ]))
+            (contents (value map)))
+  | "Set.Make.for_all", [ f; set ] ->
+      using Bool f (fun f ->
+          every (fun item -> f [ item ]) (contents (value set)))
+  | "Map.Make.fold", [ f; map; initial ] ->
+      using ty f (fun f ->
+          both map initial (fun map initial ->
+              fold (contents map) initial (fun reached item ->
+                  pair item (fun key held -> f [ key; held; reached ]))))
+  | "Set.Make.fold", [ f; set; initial ] ->
+      using ty f (fun f ->
+          both set initial (fun set initial ->
+              fold (contents set) initial (fun reached item ->
+                  f [ item; reached ])))
+  | "Map.Make.min_binding_opt", [ map ] | "Set.Make.min_elt_opt", [ map ] ->
+      first (contents (value map)) some
+  | "Map.Make.max_binding_opt", [ map ] | "Set.Make.max_elt_opt", [ map ] ->
+      fold (contents (value map)) (none ty) (fun _ item -> some item)
+  | "Map.Make.union", [ f; a; b ] ->
+      using (result_of f) f (fun f ->
+          both a b (fun a b ->
+              fold (contents b) a (fun reached item ->
+                  pair item (fun key theirs ->
+                      on_option (lookup key reached)
+                        ~none:(insert (binding key theirs) reached)
+                        ~some:(fun ours ->
+                          on_option
+                            (f [ key; ours; theirs ])
+                            ~none:(without key reached)
+                            ~some:(fun held ->
+                              insert (binding key held) reached))))))
+  | "Set.Make.union", [ a; b ] ->
+      both a b (fun a b ->
+          fold (contents b) a (fun reached item -> insert item reached))
+  | ( (( "Set.Make.inter" | "Set.Make.diff" | "Set.Make.subset"
+       | "Set.Make.disjoint" | "Set.Make.equal" ) as name),
+      [ a; b ] ) ->
+      several [ a; b ] (function
+        | [ a; b ] -> (
+            match name with
+            | "Set.Make.inter" -> where (fun item -> has item b) a
+            | "Set.Make.diff" -> where (fun item -> negate (has item b)) a
+            | "Set.Make.subset" -> every (fun item -> has item b) (contents a)
+            | "Set.Make.disjoint" ->
+                every (fun item -> negate (has item b)) (contents a)
+            | _ -> equal (contents a) (contents b))
+        | _ -> unsupported "this call is not supported")
   | "List.is_empty", [ list ] ->
       let list = value list in
       build (Compare (Equal, list, empty list.ty))
@@ -1249,6 +1585,12 @@ and standard t env location ty name arguments : Expr.t =
                 on_option option ~none:default ~some:(fun content ->
                     f [ content ])
             | _ -> unsupported "this call is not supported"))
+  | "Option.join", [ option ] ->
+      on_option (value option) ~none:(none ty) ~some:Fun.id
+  | "Option.iter", [ f; option ] ->
+      using Unit f (fun f ->
+          on_option (value option) ~none:unit ~some:(fun content ->
+              f [ content ]))
   | "Option.to_list", [ option ] ->
       on_option (value option) ~none:(empty ty) ~some:single
   | "Option.to_result", [ missing; option ] ->

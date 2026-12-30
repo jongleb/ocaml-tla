@@ -67,7 +67,7 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
     match value with
     | Bool b -> Ok b
     | Unit | Int _ | String _ | Opaque _ | List _ | Constructor _ | Tagged _
-    | Tuple _ | Record _ ->
+    | Tuple _ | Record _ | Set _ | Map _ ->
         ill_typed "expected a boolean"
   in
   let siblings exprs =
@@ -91,6 +91,14 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
         Option.fold ~none:(Error (Fault.At site))
           ~some:(fun n -> Ok (Value.Int n))
           (operation a b))
+  in
+  let ordered a b holds =
+    let* values = siblings [ a; b ] in
+    match values with
+    | [ Int a; Int b ] ->
+        Ok (Value.Bool (holds (Int.compare (a :> int) (b :> int))))
+    | [ String a; String b ] -> Ok (Value.Bool (holds (String.compare a b)))
+    | _ -> ill_typed "expected two integers or strings"
   in
   match expr.desc with
   | Constant value -> Ok value
@@ -123,7 +131,7 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
                 | Bool true -> eval functions env body
                 | Bool false -> choose rest
                 | Unit | Int _ | String _ | Opaque _ | List _ | Constructor _
-                | Tagged _ | Tuple _ | Record _ ->
+                | Tagged _ | Tuple _ | Record _ | Set _ | Map _ ->
                     ill_typed "expected a boolean"))
       in
       choose cases
@@ -160,6 +168,28 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
                 step)
             (Ok initial) items
       | _ -> ill_typed "expected a list")
+  | Items collection -> (
+      let* value = eval functions env collection in
+      match value with
+      | Set values -> Ok (Value.List values)
+      | Map bindings ->
+          Ok
+            (List
+               (List.map
+                  (fun (key, value) -> Value.Tuple [ key; value ])
+                  bindings))
+      | _ -> ill_typed "expected a map or set")
+  | Collect list -> (
+      let* value = eval functions env list in
+      match (value, expr.ty) with
+      | List values, Collection { holds = Elements; _ } -> Ok (Value.Set values)
+      | List items, Collection { holds = Bindings _; _ } ->
+          let binding = function
+            | Value.Tuple [ key; value ] -> (key, value)
+            | _ -> ill_typed "expected a key and a value"
+          in
+          Ok (Map (List.map binding items))
+      | _ -> ill_typed "expected a list of items")
   | Tuple exprs ->
       Result.map (fun values -> Value.Tuple values) (siblings exprs)
   | Record fields ->
@@ -181,7 +211,7 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
       match value with
       | Record fields -> Ok (List.assoc name fields)
       | Unit | Bool _ | Int _ | String _ | Opaque _ | List _ | Constructor _
-      | Tagged _ | Tuple _ ->
+      | Tagged _ | Tuple _ | Set _ | Map _ ->
           ill_typed "expected a record")
   | Add (site, a, b) -> arithmetic site Safe_int.add a b
   | Subtract (site, a, b) -> arithmetic site Safe_int.subtract a b
@@ -190,7 +220,7 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
       match value with
       | Int n -> Ok (Value.Int (Safe_int.negate n))
       | Unit | Bool _ | String _ | Opaque _ | List _ | Constructor _ | Tagged _
-      | Tuple _ | Record _ ->
+      | Tuple _ | Record _ | Set _ | Map _ ->
           ill_typed "expected an integer")
   | Compare (Equal, a, b) ->
       let* values = siblings [ a; b ] in
@@ -198,12 +228,10 @@ and eval functions env (expr : Expr.t) : (Value.t, Fault.t) result =
   | Compare (Different, a, b) ->
       let* values = siblings [ a; b ] in
       Ok (Value.Bool (List.nth values 0 <> List.nth values 1))
-  | Compare (Less, a, b) -> integers a b (fun a b -> Ok (Value.Bool (a < b)))
-  | Compare (Less_equal, a, b) ->
-      integers a b (fun a b -> Ok (Value.Bool (a <= b)))
-  | Compare (Greater, a, b) -> integers a b (fun a b -> Ok (Value.Bool (a > b)))
-  | Compare (Greater_equal, a, b) ->
-      integers a b (fun a b -> Ok (Value.Bool (a >= b)))
+  | Compare (Less, a, b) -> ordered a b (fun order -> order < 0)
+  | Compare (Less_equal, a, b) -> ordered a b (fun order -> order <= 0)
+  | Compare (Greater, a, b) -> ordered a b (fun order -> order > 0)
+  | Compare (Greater_equal, a, b) -> ordered a b (fun order -> order >= 0)
   | Not operand -> Result.map (fun b -> Value.Bool (not b)) (truth operand)
   | And (a, b) ->
       let* a = truth a in

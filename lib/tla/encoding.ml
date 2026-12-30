@@ -50,7 +50,12 @@ let rec value : Value.t -> Syntax.t = function
   | Constructor { type_name; name } -> Text (tag ~type_name name)
   | Tagged { type_name; name; arguments } ->
       Sequence (Text (tag ~type_name name) :: List.map value arguments)
-  | Tuple values -> Sequence (List.map value values)
+  | Tuple values | Set values -> Sequence (List.map value values)
+  | Map bindings ->
+      Sequence
+        (List.map
+           (fun (key, held) -> Syntax.Sequence [ value key; value held ])
+           bindings)
   | Record fields ->
       let names = field_names (List.map fst fields) in
       Record
@@ -115,6 +120,23 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
   | List ty, `List items ->
       let* values = all (List.map (fun item -> (ty, item)) items) in
       Ok (Value.List values)
+  | Collection ({ holds = Elements; _ } as collection), `List items ->
+      let* values =
+        all (List.map (fun item -> (Ty.item collection, item)) items)
+      in
+      Ok (Value.Set values)
+  | Collection { keys; holds = Bindings held; _ }, `List items ->
+      let rec bindings = function
+        | [] -> Ok []
+        | `List [ key; value ] :: rest ->
+            let* key = of_json (Ty.key_type keys) key in
+            let* value = of_json held value in
+            let* rest = bindings rest in
+            Ok ((key, value) :: rest)
+        | _ :: _ -> mismatch ()
+      in
+      let* bindings = bindings items in
+      Ok (Value.Map bindings)
   | Tuple types, `List items when List.compare_lengths types items = 0 ->
       let* values = all (List.combine types items) in
       Ok (Value.Tuple values)
@@ -134,6 +156,7 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
         let* values = all found in
         Ok (Value.Record (List.combine (List.map fst fields) values))
   | ( ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _
-      | Sum _ | Option _ | Result _ | Row _ | Tuple _ | Record _ ),
+      | Sum _ | Option _ | Result _ | Row _ | Tuple _ | Record _ | Collection _
+        ),
       _ ) ->
       mismatch ()

@@ -30,6 +30,8 @@ let of_model (model : Model.t) =
   let ok = reserve "Ok" and failed = reserve "Fault" in
   let ranged = reserve "InRange" and merge = reserve "Merge" in
   let range_faults = reserve "RangeFaults" in
+  let rank = reserve "Rank" in
+  let ranked = ref [] and ordering = ref `Unused in
   let init = reserve "Init" and next = reserve "Next" in
   let operators = Hashtbl.create 16 in
   let binders = Hashtbl.create 64 in
@@ -104,7 +106,7 @@ let of_model (model : Model.t) =
     match expr.ty with
     | Record record -> field_name record name
     | Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _ | Sum _
-    | Option _ | Result _ | Row _ | Tuple _ ->
+    | Option _ | Result _ | Row _ | Tuple _ | Collection _ ->
         Names.sanitize name
   in
   let conjunction a b = Infix ("/\\", a, b) in
@@ -175,7 +177,10 @@ let of_model (model : Model.t) =
   in
   let rec translate (expr : Expr.t) =
     match expr.desc with
-    | Constant value -> Pure (Encoding.value value)
+    | Constant value ->
+        ranked := Value.strings value @ !ranked;
+        Pure (Encoding.value value)
+    | Items inner | Collect inner -> translate inner
     | Variable b -> Pure (Name (binder b))
     | Let (bindings, body) ->
         siblings
@@ -336,7 +341,19 @@ let of_model (model : Model.t) =
           | Equal -> "="
           | Different -> "#"
         in
-        infix operator a b (fun result -> Pure result)
+        siblings
+          [ translate a; translate b ]
+          (fun values ->
+            let place value =
+              match (comparison, a.ty) with
+              | (Less | Less_equal | Greater | Greater_equal), String ->
+                  ordering := `Used;
+                  At (Name rank, value)
+              | _ -> value
+            in
+            Pure
+              (Infix
+                 (operator, place (List.hd values), place (List.nth values 1))))
     | Not operand ->
         siblings
           [ translate operand ]
@@ -550,6 +567,31 @@ let of_model (model : Model.t) =
             | Range | Items -> Some (Text site.tag)
             | Assertion -> None)
           model.sites));
+  (match !ordering with
+  | `Unused -> ()
+  | `Used ->
+      let given =
+        List.concat_map
+          (fun (action : Model.action) ->
+            List.concat_map
+              (fun (p : Model.parameter) ->
+                List.concat_map Value.strings p.domain)
+              action.parameters)
+          model.actions
+      in
+      let texts =
+        List.map
+          (fun text -> Encoding.value (String text))
+          (List.sort_uniq String.compare (given @ !ranked))
+      in
+      let body =
+        List.fold_right
+          (fun (place, text) rest ->
+            If (Infix ("=", Name "v", text), Integer place, rest))
+          (List.mapi (fun place text -> (place, text)) texts)
+          (Integer 0)
+      in
+      define ppf rank [] (Function { index = "v"; domain = Set texts; body }));
   let is_range x = Infix ("\\in", Item (x, 2), Name range_faults) in
   define ppf merge [ "a"; "b" ]
     (If
@@ -609,6 +651,11 @@ let of_model (model : Model.t) =
       | Result { ok; error } ->
           tagged Ty.result_name (Ty.result_cases ~ok ~error)
       | List ty -> `Assoc [ ("kind", text "list"); ("items", type_map ty) ]
+      | Collection ({ collection_name; holds; _ } as collection) ->
+          named
+            (match holds with Elements -> "set" | Bindings _ -> "map")
+            collection_name
+            [ ("items", type_map (Ty.item collection)) ]
       | Opaque { opaque_name; _ } ->
           `Assoc [ ("kind", text "opaque"); ("name", text opaque_name) ]
       | Unit | Bool | Int | String | Float ->

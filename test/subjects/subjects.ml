@@ -297,6 +297,102 @@ let till =
             | Error (Short _ as r) -> Printf.sprintf "Error (%s)" (refusal r)));
     }
 
+let braces items = "{" ^ String.concat "; " items ^ "}"
+
+let shelf =
+  let open Semantics.Shelf in
+  let marks set = braces (List.map string_of_int (Marks.elements set)) in
+  semantics "Shelf"
+    {
+      Native.init;
+      actions =
+        List.concat_map
+          (fun name ->
+            List.map
+              (fun size ->
+                (Printf.sprintf "put %S %d" name size, fun s -> put s name size))
+              [ 2; 1 ])
+          [ "b"; "a"; "c d" ]
+        @ List.map
+            (fun name -> (Printf.sprintf "drop %S" name, fun s -> drop s name))
+            [ "a"; "zz" ]
+        @ [ ("mark", mark); ("swap", swap); ("tell", tell) ];
+      steps = [];
+      properties =
+        [
+          (property "Shelf.few", few);
+          (property "Shelf.first", first);
+          (property "Shelf.marked", marked);
+        ];
+      show =
+        (fun s ->
+          let box (name, { size; marks = held }) =
+            Printf.sprintf "%S -> { size = %d; marks = %s }" name size
+              (marks held)
+          in
+          Printf.sprintf "{ boxes = %s; log = %s }"
+            (braces (List.map box (Names.bindings s.boxes)))
+            (list (Printf.sprintf "%S") s.log));
+    }
+
+let tallies =
+  let open Semantics.Tallies in
+  semantics "Tallies"
+    {
+      Native.init;
+      actions =
+        [
+          ("bump", bump);
+          ("shift", shift);
+          ("refill", refill);
+          ("mix", mix);
+          ("keep", keep);
+          ("clean", clean);
+        ];
+      steps = [];
+      properties = [ (property "Tallies.small", small) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ counts = %s; seen = %s; kept = %s; best = %s }"
+            (braces
+               (List.map
+                  (fun (key, n) -> Printf.sprintf "%d -> %d" key n)
+                  (Counts.bindings s.counts)))
+            (braces (List.map string_of_int (Seen.elements s.seen)))
+            (list (fun (a, b) -> Printf.sprintf "(%d, %d)" a b) s.kept)
+            (option string_of_int s.best));
+    }
+
+let ranking =
+  let open Semantics.Ranking in
+  semantics "Ranking"
+    {
+      Native.init;
+      actions =
+        [
+          ("sort", sort);
+          ("by_name", by_name);
+          ("win", win);
+          ("shuffle", shuffle);
+          ("tell", tell);
+          ("find", find);
+          ("trim", trim);
+          ("turn", turn);
+          ("check", check);
+        ];
+      steps = [];
+      properties = [ (property "Ranking.three", three) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ players = %s; told = %s; place = %s }"
+            (list
+               (fun p ->
+                 Printf.sprintf "{ name = %S; score = %d }" p.name p.score)
+               s.players)
+            (list (Printf.sprintf "%S") s.told)
+            (option string_of_int s.place));
+    }
+
 let patience =
   let open Semantics.Patience in
   let either name act =
@@ -651,6 +747,24 @@ let all =
     budget;
     parcel;
     light;
+    semantics "Merged"
+      Semantics.Merged.
+        {
+          init;
+          actions = [ ("left", left); ("right", right) ];
+          properties = [ (property "Merged.known", known) ];
+          steps = [];
+          show =
+            (fun s ->
+              Printf.sprintf "{ counts = %s }"
+                (braces
+                   (List.map
+                      (fun (key, n) -> Printf.sprintf "%d -> %d" key n)
+                      (Counts.bindings s.counts))));
+        };
+    shelf;
+    tallies;
+    ranking;
     semantics "Ticket"
       Semantics.Ticket.
         {

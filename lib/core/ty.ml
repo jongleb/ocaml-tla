@@ -13,6 +13,7 @@ type t =
   | Row of case * case list
   | Record of record
   | Tuple of t list
+  | Collection of collection
 
 and opaque = { opaque_key : string; opaque_name : string; opaque_unit : string }
 
@@ -30,6 +31,16 @@ and record = {
   record_name : string;
   fields : (string * t) list;
 }
+
+and collection = {
+  collection_key : string;
+  collection_name : string;
+  keys : keys;
+  holds : holds;
+}
+
+and keys = Integer_keys | String_keys
+and holds = Elements | Bindings of t
 
 type source = Integers | Strings | Lists | Hidden
 
@@ -50,8 +61,16 @@ let rec equal a b =
       List.equal same (a :: more_a) (b :: more_b)
   | Record a, Record b -> String.equal a.record_key b.record_key
   | Tuple a, Tuple b -> List.equal equal a b
+  | Collection a, Collection b -> (
+      String.equal a.collection_key b.collection_key
+      &&
+      match (a.holds, b.holds) with
+      | Elements, Elements -> true
+      | Bindings a, Bindings b -> equal a b
+      | (Elements | Bindings _), _ -> false)
   | ( ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _
-      | Sum _ | Option _ | Result _ | Row _ | Record _ | Tuple _ ),
+      | Sum _ | Option _ | Result _ | Row _ | Record _ | Tuple _ | Collection _
+        ),
       _ ) ->
       false
 
@@ -74,6 +93,9 @@ let rec key = function
       "[" ^ String.concat "|" (List.map case (first :: rest)) ^ "]"
   | List ty -> "list(" ^ key ty ^ ")"
   | Tuple types -> "(" ^ String.concat "," (List.map key types) ^ ")"
+  | Collection { collection_key; holds = Elements; _ } -> collection_key
+  | Collection { collection_key; holds = Bindings value; _ } ->
+      collection_key ^ "(" ^ key value ^ ")"
 
 let option_name = "option"
 
@@ -113,11 +135,14 @@ let rec to_string = function
       "[ " ^ String.concat " | " (List.map case (first :: rest)) ^ " ]"
   | List ty -> component ty ^ " list"
   | Tuple types -> String.concat " * " (List.map component types)
+  | Collection { collection_name; holds = Elements; _ } -> collection_name
+  | Collection { collection_name; holds = Bindings value; _ } ->
+      component value ^ " " ^ collection_name
 
 and component = function
   | Tuple _ as ty -> "(" ^ to_string ty ^ ")"
   | ( Unit | Bool | Int | String | Float | Opaque _ | List _ | Variant _ | Sum _
-    | Option _ | Result _ | Row _ | Record _ ) as ty ->
+    | Option _ | Result _ | Row _ | Record _ | Collection _ ) as ty ->
       to_string ty
 
 let sources ty =
@@ -127,6 +152,7 @@ let sources ty =
     | String -> [ Strings ]
     | Float | Opaque _ -> [ Hidden ]
     | List ty -> Lists :: visit ty
+    | Collection _ -> [ Lists ]
     | Option ty -> visit ty
     | Result { ok; error } -> visit ok @ visit error
     | Tuple types -> List.concat_map visit types
@@ -146,7 +172,7 @@ let rec size ~count = function
   | Int -> count Integers
   | String -> count Strings
   | Float | Opaque _ -> count Hidden
-  | List _ -> count Lists
+  | List _ | Collection _ -> count Lists
   | Variant { constructors = _, rest; _ } -> 1 + List.length rest
   | Sum { cases = first, rest; _ } | Row (first, rest) ->
       total ~count (first :: rest)
@@ -170,7 +196,7 @@ let rec enumerate ~values = function
   | Int -> values Integers
   | String -> values Strings
   | Float | Opaque _ -> values Hidden
-  | List _ -> values Lists
+  | List _ | Collection _ -> values Lists
   | Variant { variant_name; constructors = first, rest; _ } ->
       List.map
         (fun name -> Value.Constructor { type_name = variant_name; name })
@@ -203,15 +229,38 @@ and combinations ~values = function
         (fun head -> List.map (fun tail -> head :: tail) tails)
         (enumerate ~values ty)
 
-let rec hidden_part ty =
-  match ty with
-  | Unit | Bool | Int | String | Variant _ -> None
-  | Float | Opaque _ -> Some (to_string ty)
-  | List ty | Option ty -> hidden_part ty
-  | Result { ok; error } -> List.find_map hidden_part [ ok; error ]
-  | Tuple types -> List.find_map hidden_part types
-  | Record { fields; _ } -> List.find_map (fun (_, ty) -> hidden_part ty) fields
-  | Sum { cases = first, rest; _ } | Row (first, rest) ->
-      List.find_map
-        (fun { payload; _ } -> List.find_map hidden_part payload)
-        (first :: rest)
+let part found ty =
+  let rec visit ty =
+    match found ty with
+    | Some _ as name -> name
+    | None -> (
+        match ty with
+        | Unit | Bool | Int | String | Variant _ | Float | Opaque _
+        | Collection { holds = Elements; _ } ->
+            None
+        | List ty | Option ty | Collection { holds = Bindings ty; _ } ->
+            visit ty
+        | Result { ok; error } -> List.find_map visit [ ok; error ]
+        | Tuple types -> List.find_map visit types
+        | Record { fields; _ } -> List.find_map (fun (_, ty) -> visit ty) fields
+        | Sum { cases = first, rest; _ } | Row (first, rest) ->
+            List.find_map
+              (fun { payload; _ } -> List.find_map visit payload)
+              (first :: rest))
+  in
+  visit ty
+
+let hidden_part ty =
+  part
+    (function (Float | Opaque _) as ty -> Some (to_string ty) | _ -> None)
+    ty
+
+let collection_part ty =
+  part (function Collection _ as ty -> Some (to_string ty) | _ -> None) ty
+
+let key_type = function Integer_keys -> Int | String_keys -> String
+
+let item { keys; holds; _ } =
+  match holds with
+  | Elements -> key_type keys
+  | Bindings value -> Tuple [ key_type keys; value ]

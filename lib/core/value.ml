@@ -9,6 +9,8 @@ type t =
   | Tagged of { type_name : string; name : string; arguments : t list }
   | Tuple of t list
   | Record of (string * t) list
+  | Set of t list
+  | Map of (t * t) list
 
 let rec to_ocaml = function
   | Unit -> "()"
@@ -25,6 +27,10 @@ let rec to_ocaml = function
   | Record fields ->
       let field (name, value) = name ^ " = " ^ to_ocaml value in
       "{ " ^ String.concat "; " (List.map field fields) ^ " }"
+  | Set values -> "{" ^ String.concat "; " (List.map to_ocaml values) ^ "}"
+  | Map bindings ->
+      let binding (key, value) = to_ocaml key ^ " -> " ^ to_ocaml value in
+      "{" ^ String.concat "; " (List.map binding bindings) ^ "}"
 
 and to_argument = function
   | Int n when (n :> int) < 0 -> "(" ^ string_of_int (n :> int) ^ ")"
@@ -41,6 +47,21 @@ let rec to_json = function
   | Constructor { name; _ } | Tagged { name; arguments = []; _ } -> `String name
   | Tagged { name; arguments; _ } ->
       `Assoc [ (name, `List (List.map to_json arguments)) ]
-  | Tuple values -> `List (List.map to_json values)
+  | Tuple values | Set values -> `List (List.map to_json values)
+  | Map bindings ->
+      `List
+        (List.map
+           (fun (key, value) -> `List [ to_json key; to_json value ])
+           bindings)
   | Record fields ->
       `Assoc (List.map (fun (name, value) -> (name, to_json value)) fields)
+
+let rec strings = function
+  | String text -> [ text ]
+  | Unit | Bool _ | Int _ | Opaque _ | Constructor _ -> []
+  | List values | Tagged { arguments = values; _ } | Tuple values | Set values
+    ->
+      List.concat_map strings values
+  | Record fields -> List.concat_map (fun (_, value) -> strings value) fields
+  | Map bindings ->
+      List.concat_map (fun (key, value) -> strings key @ strings value) bindings

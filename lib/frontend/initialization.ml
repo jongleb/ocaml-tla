@@ -1,7 +1,8 @@
 open Ocaml_tla_core
 
 let check world ~(init : Program.binding option) (unit : Compiled_unit.t) =
-  let scope = Program.inside (Program.index world unit) in
+  let indexed = Program.index world unit in
+  let scope = Program.inside indexed in
   let unsafe location reason =
     Reject.fail ~location "unsafe_initialization"
       (Printf.sprintf "cannot show that starting %s is harmless: %s"
@@ -59,7 +60,12 @@ let check world ~(init : Program.binding option) (unit : Compiled_unit.t) =
     | Tmod_ident _ | Tmod_functor _ -> ()
     | Tmod_structure structure -> List.iter item structure.str_items
     | Tmod_constraint (inner, _, _, _) -> module_expression inner
-    | Tmod_apply _ | Tmod_apply_unit _ ->
+    | Tmod_apply (_, argument, _) ->
+        Result.iter_error
+          (fun reason -> unsafe source.mod_loc (reason ^ " is not supported"))
+          (Program.application indexed source);
+        module_expression argument
+    | Tmod_apply_unit _ ->
         unsafe source.mod_loc "functor applications are not supported"
     | Tmod_unpack _ ->
         unsafe source.mod_loc "first-class modules are not supported"

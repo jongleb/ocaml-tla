@@ -18,6 +18,7 @@ type t =
   | Iterate of { name : string; index : string; last : t; body : t }
       (** The value at [last] of a function defined by recursion from 0. *)
   | Set of t list
+  | Function of { index : string; domain : t; body : t }
   | Exists of (string * t) list * t
   | Always of { action : t; unless_same : string }
       (** Holds for every step that changes the variable. *)

@@ -30,10 +30,25 @@ type declared_type = private {
   declared_in : scope;
 }
 
+type collection_name = {
+  application : string;  (** Identity of the functor application. *)
+  label : string;
+}
+
+type collection = {
+  made : collection_name;
+  shape : shape;
+  keys : Ocaml_tla_core.Ty.keys;
+}
+(** [Map.Make] or [Set.Make] applied to keys in their usual order. *)
+
+and shape = Sets | Maps
+
 type type_target =
   | Declared of declared_type
   | Hidden of declared_type  (** One of the world's opaque types. *)
   | Predefined of string
+  | Collected of collection
   | Unknown_type of string
 
 type view = private {
@@ -62,3 +77,6 @@ val exported_identity : view -> string -> string option
 val hidden_identity : scope -> Path.t -> string option
 val implementation_bindings : view -> binding list
 val marked_types : view -> string list
+
+val application : t -> Typedtree.module_expr -> (collection, string) result
+(** What a functor application of the unit makes, or why it is unknown. *)

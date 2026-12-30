@@ -11,6 +11,7 @@ and t = {
   values : (string, value_entry) Hashtbl.t;
   types : (string, type_entry) Hashtbl.t;
   modules : (string, module_) Hashtbl.t;
+  applications : (Location.t, module_) Hashtbl.t;
   module_types : (string, Types.module_type) Hashtbl.t;
 }
 
@@ -44,8 +45,24 @@ and module_ =
   | Structure of { inside : t; path : string; structure : Typedtree.structure }
   | Reference of scope * Path.t
   | Constrained of { body : module_; seen_as : Types.module_type; from : scope }
+  | Applied of {
+      made : collection_name;
+      functor_ : module_;
+      argument : module_;
+    }
+  | Collection of collection
   | Standard_library of string
   | Opaque of string
+
+and collection_name = { application : string; label : string }
+
+and collection = {
+  made : collection_name;
+  shape : shape;
+  keys : Ocaml_tla_core.Ty.keys;
+}
+
+and shape = Sets | Maps
 
 type value = Binding of binding | Standard of string | Unresolved of string
 
@@ -53,6 +70,7 @@ type type_target =
   | Declared of declared_type
   | Hidden of declared_type
   | Predefined of string
+  | Collected of collection
   | Unknown_type of string
 
 type view = {
@@ -81,6 +99,7 @@ let index world (unit : Compiled_unit.t) =
         values = Hashtbl.create 64;
         types = Hashtbl.create 16;
         modules = Hashtbl.create 16;
+        applications = Hashtbl.create 4;
         module_types = Hashtbl.create 4;
       }
     in
@@ -95,7 +114,26 @@ let index world (unit : Compiled_unit.t) =
           Constrained
             { body = module_expression path inner; seen_as; from = inside t }
       | Tmod_functor _ -> Opaque "a functor"
-      | Tmod_apply _ | Tmod_apply_unit _ -> Opaque "a functor application"
+      | Tmod_apply (functor_, argument, _) ->
+          let made =
+            {
+              application =
+                Printf.sprintf "%s#%s@%d" unit.name path
+                  expression.mod_loc.loc_start.pos_cnum;
+              label = path;
+            }
+          in
+          let applied =
+            Applied
+              {
+                made;
+                functor_ = module_expression path functor_;
+                argument = module_expression path argument;
+              }
+          in
+          Hashtbl.replace t.applications expression.mod_loc applied;
+          applied
+      | Tmod_apply_unit _ -> Opaque "a functor application"
       | Tmod_unpack _ -> Opaque "a first-class module"
     and import module_ (signature : Types.signature) =
       List.iter
@@ -223,6 +261,22 @@ let owner_of scope project id =
       else None)
     scope.signatures
 
+let standard_module name =
+  let without prefix =
+    if String.starts_with ~prefix name then
+      let skipped = String.length prefix in
+      Some (String.sub name skipped (String.length name - skipped))
+    else None
+  in
+  Option.value ~default:name (List.find_map without [ "Stdlib__"; "Stdlib." ])
+
+let missing = function
+  | Opaque reason -> reason
+  | Standard_library name -> name ^ " is outside the supported subset"
+  | Unit _ | Structure _ | Constrained _ | Reference _ | Applied _
+  | Collection _ ->
+      "unresolved module"
+
 let rec resolve_module scope (path : Path.t) =
   let from_unit name =
     if
@@ -251,8 +305,38 @@ let rec resolve_module scope (path : Path.t) =
 
 and follow = function
   | Reference (scope, path) -> resolve_module scope path
-  | (Unit _ | Structure _ | Constrained _ | Standard_library _ | Opaque _) as
-    module_ ->
+  | Applied { made; functor_; argument } -> (
+      let unsupported = Opaque "a functor application" in
+      let collection shape =
+        let plain = [ "compare"; "String.compare"; "Int.compare" ] in
+        let rec order = function
+          | Standard name when List.mem name plain -> `Plain
+          | Binding { owner; definition; _ } -> (
+              match definition.vb_expr.exp_desc with
+              | Texp_ident (path, _, _) -> order (value (inside owner) path)
+              | _ -> `Other)
+          | Standard _ | Unresolved _ -> `Other
+        in
+        let applied keys = Collection { made; shape; keys } in
+        match
+          (member_type argument "t", order (member_value argument "compare"))
+        with
+        | Predefined "int", `Plain -> applied Integer_keys
+        | Predefined "string", `Plain -> applied String_keys
+        | _ ->
+            Opaque
+              "a map or set whose keys are not int or string in their usual \
+               order"
+      in
+      match body functor_ with
+      | Error (Standard_library name) -> (
+          match standard_module name with
+          | "Map.Make" -> collection Maps
+          | "Set.Make" -> collection Sets
+          | other -> Opaque ("the functor application " ^ other))
+      | _ -> unsupported)
+  | ( Unit _ | Structure _ | Constrained _ | Standard_library _ | Opaque _
+    | Collection _ ) as module_ ->
       module_
 
 and member_module module_ name =
@@ -272,23 +356,11 @@ and body module_ =
   | Unit t -> Ok (t, t.unit.structure)
   | Structure { inside; structure; _ } -> Ok (inside, structure)
   | Constrained { body = inner; _ } -> body inner
-  | (Standard_library _ | Opaque _ | Reference _) as other -> Error other
+  | (Standard_library _ | Opaque _ | Reference _ | Applied _ | Collection _) as
+    other ->
+      Error other
 
-let missing = function
-  | Opaque reason -> reason
-  | Standard_library name -> name ^ " is outside the supported subset"
-  | Unit _ | Structure _ | Constrained _ | Reference _ -> "unresolved module"
-
-let standard_module name =
-  let without prefix =
-    if String.starts_with ~prefix name then
-      let skipped = String.length prefix in
-      Some (String.sub name skipped (String.length name - skipped))
-    else None
-  in
-  Option.value ~default:name (List.find_map without [ "Stdlib__"; "Stdlib." ])
-
-let rec value_entry t id =
+and value_entry t id =
   match Hashtbl.find_opt t.values (Ident.unique_name id) with
   | Some (Defined binding) -> Binding binding
   | Some (Value_of_module (module_, name)) -> member_value module_ name
@@ -304,6 +376,9 @@ and member_value module_ name =
   | Error (Standard_library "Stdlib") -> Standard name
   | Error (Standard_library parent) ->
       Standard (standard_module parent ^ "." ^ name)
+  | Error (Collection { shape; _ }) ->
+      Standard
+        ((match shape with Maps -> "Map.Make." | Sets -> "Set.Make.") ^ name)
   | Error other -> Unresolved (missing other)
   | Ok (home, structure) ->
       Option.fold
@@ -311,15 +386,13 @@ and member_value module_ name =
         ~some:(fun (id, _) -> value_entry home id)
         (last_named name value_item structure.str_type)
 
-let value scope (path : Path.t) =
+and value scope (path : Path.t) =
   match path with
   | Pident id -> value_entry scope.home id
   | Pdot (parent, name) -> member_value (resolve_module scope parent) name
   | Papply _ | Pextra_ty _ -> Unresolved "a functor application"
 
-let exported_value view name = member_value view.self name
-
-let rec type_entry t id =
+and type_entry t id =
   match Hashtbl.find_opt t.types (Ident.unique_name id) with
   | Some (Type_here declared) -> canonical declared
   | Some (Type_of_module (module_, name)) -> member_type module_ name
@@ -351,6 +424,13 @@ and member_type module_ name =
       | _ ->
           Unknown_type (parent ^ "." ^ name ^ " is outside the supported subset")
       )
+  | Error (Collection ({ shape; keys; _ } as collection)) -> (
+      match (name, shape) with
+      | "t", _ -> Collected collection
+      | "key", Maps | "elt", Sets ->
+          Predefined
+            (Ocaml_tla_core.Ty.to_string (Ocaml_tla_core.Ty.key_type keys))
+      | _ -> Unknown_type ("no type named " ^ name))
   | Error other -> Unknown_type (missing other)
   | Ok (home, structure) ->
       Option.fold
@@ -370,6 +450,8 @@ and type_ scope (path : Path.t) =
   | Pdot (parent, name) -> member_type (resolve_module scope parent) name
   | Papply _ -> Unknown_type "a functor application"
   | Pextra_ty _ -> Unknown_type "an inline record"
+
+let exported_value view name = member_value view.self name
 
 let rec signature_of scope (module_type : Types.module_type) =
   match module_type with
@@ -421,7 +503,8 @@ let view_of label module_ =
       Some { label; signature = structure.str_type; scope = inside home; self }
   | Constrained { seen_as; from; _ } as self ->
       narrowed ~label self from seen_as
-  | Reference _ | Standard_library _ | Opaque _ -> None
+  | Reference _ | Applied _ | Collection _ | Standard_library _ | Opaque _ ->
+      None
 
 let submodule view name =
   let label = view.label ^ "." ^ name in
@@ -432,7 +515,9 @@ let submodule view name =
       match view.self with
       | Unit _ | Constrained _ ->
           narrowed ~label (member_module view.self name) view.scope module_type
-      | Structure _ | Reference _ | Standard_library _ | Opaque _ -> own ())
+      | Structure _ | Reference _ | Applied _ | Collection _
+      | Standard_library _ | Opaque _ ->
+          own ())
   | None -> own ()
 
 let rec hidden_identity scope (path : Path.t) =
@@ -441,7 +526,8 @@ let rec hidden_identity scope (path : Path.t) =
     | Unit t -> t.unit.name
     | Structure { inside; path; _ } -> inside.unit.name ^ "/" ^ path
     | Constrained { body; _ } -> module_name body
-    | Reference _ | Standard_library _ | Opaque _ -> ""
+    | Reference _ | Applied _ | Collection _ | Standard_library _ | Opaque _ ->
+        ""
   in
   let declared_as from module_ name (declaration : Types.type_declaration) =
     match (declaration.type_kind, declaration.type_manifest) with
@@ -490,6 +576,14 @@ let rec hidden_identity scope (path : Path.t) =
 let exported_identity view name =
   Option.bind (last_named name type_item view.signature) (fun (id, _) ->
       hidden_identity view.scope (Pident id))
+
+let application t (expression : Typedtree.module_expr) =
+  match
+    Option.map follow (Hashtbl.find_opt t.applications expression.mod_loc)
+  with
+  | Some (Collection collection) -> Ok collection
+  | Some other -> Error (missing other)
+  | None -> Error "a functor application"
 
 let marked_modules t =
   let rec visit path (structure : Typedtree.structure) =

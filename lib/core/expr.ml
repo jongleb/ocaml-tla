@@ -42,6 +42,8 @@ and desc =
       item : binder;
       step : t;
     }
+  | Items of t
+  | Collect of t
   | Tuple of t list
   | Record of (string * t) list
   | Update of t * (string * t) list

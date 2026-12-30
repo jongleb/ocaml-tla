@@ -480,6 +480,20 @@ let () =
           };
         checked
           {
+            title = "a long trace shows what changed";
+            source =
+              "type t = { note : string; n : int }\n\
+               let init = { note = \"a note that is so long that nobody wants \
+               to read it again and again in every single step of a trace\"; n \
+               = 0 }\n\
+               let step s = { s with n = s.n + 1 }\n\
+               let[@tla.invariant] low s = s.n < 2";
+            arguments = [];
+            code = 1;
+            says = [ "{ note = "; "{ ... with n = 1 }"; "{ ... with n = 2 }" ];
+          };
+        checked
+          {
             title = "an uncaught exception";
             source =
               "exception Too_far of int\n\

@@ -115,7 +115,7 @@ let rec callable (binding : Program.binding) =
   | Texp_ident (path, _, _), `Function -> (
       match Program.value scope path with
       | Binding binding -> callable binding
-      | (Standard _ | Unresolved _) as value -> value)
+      | (Standard _ | Foreign _ | Unresolved _) as value -> value)
   | _ -> Binding binding
 
 let rec flatten (expression : Typedtree.expression) =
@@ -274,13 +274,16 @@ let literal env location n =
         (Printf.sprintf "%d is outside %d..%d" n Safe_int.minimum
            Safe_int.maximum)
 
-let within_opaque (binding : Program.binding) (ty : Ty.t) =
-  match ty with
-  | Opaque { opaque_unit; _ }
-    when String.equal opaque_unit
-           (Program.unit_of binding.owner : Compiled_unit.t).name ->
-      `Hidden
-  | _ -> `Visible
+let within_opaque (value : Program.value) (ty : Ty.t) =
+  let of_unit name =
+    match ty with
+    | Opaque { opaque_unit; _ } when String.equal opaque_unit name -> `Hidden
+    | _ -> `Visible
+  in
+  match value with
+  | Binding { owner; _ } -> of_unit (Program.unit_of owner).name
+  | Foreign { unit_name; _ } -> of_unit unit_name
+  | Standard _ | Unresolved _ -> `Visible
 
 let exception_name env location path =
   match Program.exception_ env.scope path with
@@ -465,7 +468,7 @@ and translate t env (source : Typedtree.expression) : Expr.t =
       | Some { binder; _ } -> build (Variable binder)
       | None -> (
           match Program.value env.scope path with
-          | Binding binding when within_opaque binding ty = `Hidden ->
+          | value when within_opaque value ty = `Hidden ->
               build (Constant (Opaque (Ty.to_string ty)))
           | Binding binding ->
               let id =
@@ -481,7 +484,7 @@ and translate t env (source : Typedtree.expression) : Expr.t =
           | Standard "Map.Make.empty" -> build (Constant (Map []))
           | Standard "Set.Make.empty" -> build (Constant (Set []))
           | Standard name -> unsupported ("Stdlib." ^ name ^ " is")
-          | Unresolved reason ->
+          | Foreign { reason; _ } | Unresolved reason ->
               fail env location "unresolved_value"
                 (Path.name path ^ ": " ^ reason)))
   | Texp_let (Recursive, bindings, body) ->
@@ -846,7 +849,7 @@ and apply t env source callee arguments =
         match Program.value env.scope path with
         | Standard ("raise" | "raise_notrace" | "failwith" | "invalid_arg") ->
             `Always
-        | Standard _ | Binding _ | Unresolved _ -> `Maybe)
+        | Standard _ | Binding _ | Foreign _ | Unresolved _ -> `Maybe)
     | _ -> `Maybe
   in
   let ty =
@@ -987,7 +990,7 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
         | _ -> (
             match Program.value env.scope path with
             | Binding binding -> callable binding
-            | (Standard _ | Unresolved _) as value -> value)
+            | (Standard _ | Foreign _ | Unresolved _) as value -> value)
       in
       match closure with
       | Some ({ definition; scheme; captured; meaning } as closure) -> (
@@ -1042,9 +1045,10 @@ and call t env location ty (callee : Typedtree.expression) arguments : Expr.t =
       | None -> (
           match target () with
           | Standard name -> standard t env location ty name arguments
-          | Unresolved reason -> unsupported (Path.name path ^ ": " ^ reason)
-          | Binding binding when within_opaque binding ty = `Hidden ->
+          | found when within_opaque found ty = `Hidden ->
               unseen location ty (List.map value arguments)
+          | Foreign { reason; _ } | Unresolved reason ->
+              unsupported (Path.name path ^ ": " ^ reason)
           | Binding binding
             when List.exists
                    (fun argument -> kind argument = `Function)
@@ -1647,7 +1651,7 @@ and standard t env location ty name arguments : Expr.t =
       | Source ({ scope; _ }, { exp_desc = Texp_ident (path, _, _); _ })
         when match Program.value scope path with
              | Standard _ -> true
-             | Binding _ | Unresolved _ -> false ->
+             | Binding _ | Foreign _ | Unresolved _ -> false ->
           using Int f (fun f -> sorted ~same:`Drop f (value list))
       | _ ->
           unsupported
@@ -2253,7 +2257,7 @@ let entry_function t (binding : Program.binding) (used_at : Type_lowering.t) =
   | Standard name ->
       Reject.fail ~location "unsupported_call"
         (Printf.sprintf "%s is the primitive Stdlib.(%s)" binding.qualified name)
-  | Unresolved reason ->
+  | Foreign { reason; _ } | Unresolved reason ->
       Reject.fail ~location "unresolved_value"
         (binding.qualified ^ ": " ^ reason)
 

@@ -60,7 +60,7 @@ let init (view : Program.view) state bindings exports =
       in
       match exported with
       | Some (Binding binding, used_at) -> is_state binding used_at
-      | Some ((Standard _ | Unresolved _), _) | None ->
+      | Some ((Standard _ | Foreign _ | Unresolved _), _) | None ->
           Reject.fail "missing_init"
             (Printf.sprintf
                "%s exports no init : %s; add one or mark a value with \

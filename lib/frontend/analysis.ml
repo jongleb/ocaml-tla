@@ -115,7 +115,7 @@ let run request =
       let names =
         match Lowering.callable binding with
         | Binding body -> Lowering.parameter_names body
-        | Standard _ | Unresolved _ -> []
+        | Standard _ | Foreign _ | Unresolved _ -> []
       in
       let names =
         List.mapi
@@ -308,7 +308,8 @@ let run request =
                   Annotation.binding binding.definition.vb_attributes
                 in
                 (role, domains, Some binding.definition.vb_loc)
-            | Standard _ | Unresolved _ -> (Annotation.Automatic, [], None)
+            | Standard _ | Foreign _ | Unresolved _ ->
+                (Annotation.Automatic, [], None)
           in
           let role =
             match (target, init) with
@@ -478,7 +479,7 @@ let run request =
                   Type_lowering.compare_state ~state:state.ty
                     ~identity:state.identity argument
                   = Same)
-          | (Standard _ | Unresolved _), Some _ ->
+          | (Standard _ | Foreign _ | Unresolved _), Some _ ->
               unknown "the value has no translatable definition"
           | _, None -> unknown (view.label ^ " does not export " ^ value))
       |> Option.join
@@ -585,7 +586,7 @@ let run request =
         (fun (name, _) ->
           match Program.exported_value view name with
           | Binding binding -> Some binding.qualified
-          | Standard _ | Unresolved _ -> None)
+          | Standard _ | Foreign _ | Unresolved _ -> None)
         exports
       @ List.map (fun (p : Model.property) -> p.name) properties
     in

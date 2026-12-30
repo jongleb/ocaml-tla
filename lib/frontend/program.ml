@@ -63,6 +63,7 @@ and module_ =
     }
   | Collection of collection
   | Standard_library of string
+  | Absent of { seen_from : world; unit_name : string; path : string }
   | Opaque of string
 
 and collection_name = { application : string; label : string }
@@ -80,11 +81,21 @@ type exception_ = {
   inline : (Types.label_declaration list * scope) option;
 }
 
-type value = Binding of binding | Standard of string | Unresolved of string
+type hidden = {
+  hidden_key : string;
+  hidden_name : string;
+  hidden_unit : string;
+}
+
+type value =
+  | Binding of binding
+  | Standard of string
+  | Foreign of { unit_name : string; reason : string }
+  | Unresolved of string
 
 type type_target =
   | Declared of declared_type
-  | Hidden of declared_type
+  | Hidden of hidden
   | Predefined of string
   | Collected of collection
   | Unknown_type of string
@@ -317,10 +328,17 @@ let standard_module name =
 
 let missing = function
   | Opaque reason -> reason
+  | Absent { unit_name; _ } ->
+      "no implementation artifact for unit " ^ unit_name
   | Standard_library name -> name ^ " is outside the supported subset"
   | Unit _ | Structure _ | Constrained _ | Reference _ | Applied _
   | Collection _ ->
       "unresolved module"
+
+let taken_as_opaque world name =
+  let taken = List.mem name world.opaque in
+  if taken && not (List.mem name world.met) then world.met <- name :: world.met;
+  if taken then `Taken else `Seen
 
 let rec resolve_module scope (path : Path.t) =
   let from_unit name =
@@ -333,7 +351,9 @@ let rec resolve_module scope (path : Path.t) =
       let world = scope.home.world in
       match Unit_store.find world.store ~from:(Some scope.home.unit) name with
       | Some unit -> Unit (index world unit)
-      | None -> Opaque ("no implementation artifact for unit " ^ name)
+      | None ->
+          let path = Str.global_replace (Str.regexp_string "__") "." name in
+          Absent { seen_from = world; unit_name = name; path }
   in
   match path with
   | Pident id when Ident.persistent id -> from_unit (Ident.name id)
@@ -360,7 +380,7 @@ and follow = function
               match definition.vb_expr.exp_desc with
               | Texp_ident (path, _, _) -> order (value (inside owner) path)
               | _ -> `Other)
-          | Standard _ | Unresolved _ -> `Other
+          | Standard _ | Foreign _ | Unresolved _ -> `Other
         in
         let applied keys = Collection { made; shape; keys } in
         match
@@ -380,8 +400,8 @@ and follow = function
           | "Set.Make" -> collection Sets
           | other -> Opaque ("the functor application " ^ other))
       | _ -> unsupported)
-  | ( Unit _ | Structure _ | Constrained _ | Standard_library _ | Opaque _
-    | Collection _ ) as module_ ->
+  | ( Unit _ | Structure _ | Constrained _ | Standard_library _ | Absent _
+    | Opaque _ | Collection _ ) as module_ ->
       module_
 
 and member_module module_ name =
@@ -389,6 +409,8 @@ and member_module module_ name =
   | Error module_ -> (
       match module_ with
       | Standard_library parent -> Standard_library (parent ^ "." ^ name)
+      | Absent { seen_from; unit_name; path } ->
+          Absent { seen_from; unit_name; path = path ^ "." ^ name }
       | module_ -> module_)
   | Ok (home, structure) ->
       Option.fold
@@ -401,8 +423,8 @@ and body module_ =
   | Unit t -> Ok (t, t.unit.structure)
   | Structure { inside; structure; _ } -> Ok (inside, structure)
   | Constrained { body = inner; _ } -> body inner
-  | (Standard_library _ | Opaque _ | Reference _ | Applied _ | Collection _) as
-    other ->
+  | ( Standard_library _ | Absent _ | Opaque _ | Reference _ | Applied _
+    | Collection _ ) as other ->
       Error other
 
 and value_entry t id =
@@ -424,6 +446,8 @@ and member_value module_ name =
   | Error (Collection { shape; _ }) ->
       Standard
         ((match shape with Maps -> "Map.Make." | Sets -> "Set.Make.") ^ name)
+  | Error (Absent { unit_name; _ } as absent) ->
+      Foreign { unit_name; reason = missing absent }
   | Error other -> Unresolved (missing other)
   | Ok (home, structure) ->
       Option.fold
@@ -445,17 +469,21 @@ and type_entry t id =
 
 and canonical declared =
   let world = declared.declared_in.home.world in
-  if List.mem declared.type_name world.opaque then (
-    if not (List.mem declared.type_name world.met) then
-      world.met <- declared.type_name :: world.met;
-    Hidden declared)
-  else
-    match Option.map Types.get_desc declared.declaration.type_manifest with
-    | Some (Tconstr (path, [], _))
-      when declared.declaration.type_arity = 0
-           && declared.declaration.type_private = Public ->
-        type_ declared.declared_in path
-    | Some _ | None -> Declared declared
+  match taken_as_opaque world declared.type_name with
+  | `Taken ->
+      Hidden
+        {
+          hidden_key = declared.type_key;
+          hidden_name = declared.type_name;
+          hidden_unit = declared.declared_in.home.unit.name;
+        }
+  | `Seen -> (
+      match Option.map Types.get_desc declared.declaration.type_manifest with
+      | Some (Tconstr (path, [], _))
+        when declared.declaration.type_arity = 0
+             && declared.declaration.type_private = Public ->
+          type_ declared.declared_in path
+      | Some _ | None -> Declared declared)
 
 and member_type module_ name =
   match body module_ with
@@ -476,6 +504,13 @@ and member_type module_ name =
           Predefined
             (Ocaml_tla_core.Ty.to_string (Ocaml_tla_core.Ty.key_type keys))
       | _ -> Unknown_type ("no type named " ^ name))
+  | Error (Absent { seen_from; unit_name; path } as absent) -> (
+      let hidden_name = path ^ "." ^ name in
+      match taken_as_opaque seen_from hidden_name with
+      | `Taken ->
+          Hidden
+            { hidden_key = hidden_name; hidden_name; hidden_unit = unit_name }
+      | `Seen -> Unknown_type (missing absent))
   | Error other -> Unknown_type (missing other)
   | Ok (home, structure) ->
       Option.fold
@@ -595,7 +630,8 @@ let view_of label module_ =
       Some { label; signature = structure.str_type; scope = inside home; self }
   | Constrained { seen_as; from; _ } as self ->
       narrowed ~label self from seen_as
-  | Reference _ | Applied _ | Collection _ | Standard_library _ | Opaque _ ->
+  | Reference _ | Applied _ | Collection _ | Standard_library _ | Absent _
+  | Opaque _ ->
       None
 
 let submodule view name =
@@ -608,7 +644,7 @@ let submodule view name =
       | Unit _ | Constrained _ ->
           narrowed ~label (member_module view.self name) view.scope module_type
       | Structure _ | Reference _ | Applied _ | Collection _
-      | Standard_library _ | Opaque _ ->
+      | Standard_library _ | Absent _ | Opaque _ ->
           own ())
   | None -> own ()
 
@@ -618,7 +654,8 @@ let rec hidden_identity scope (path : Path.t) =
     | Unit t -> t.unit.name
     | Structure { inside; path; _ } -> inside.unit.name ^ "/" ^ path
     | Constrained { body; _ } -> module_name body
-    | Reference _ | Applied _ | Collection _ | Standard_library _ | Opaque _ ->
+    | Reference _ | Applied _ | Collection _ | Standard_library _ | Absent _
+    | Opaque _ ->
         ""
   in
   let declared_as from module_ name (declaration : Types.type_declaration) =
@@ -748,7 +785,7 @@ let implementation_bindings view =
                  Option.bind (Pattern_name.of_pattern binding.vb_pat) (fun id ->
                      match value_entry home id with
                      | Binding binding -> Some binding
-                     | Standard _ | Unresolved _ -> None))
+                     | Standard _ | Foreign _ | Unresolved _ -> None))
                bindings
          | _ -> []))
 

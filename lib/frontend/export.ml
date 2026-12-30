@@ -46,7 +46,7 @@ let classify (state : State.t) (role : Annotation.role) (target : Program.value)
         Transition
           { binding; used_at; arrows = { arguments; result }; successor }
     | Standard name -> Suspicious ("it is the primitive Stdlib." ^ name)
-    | Unresolved reason -> Suspicious reason
+    | Foreign { reason; _ } | Unresolved reason -> Suspicious reason
   in
   let mentions_state =
     Type_lowering.state_occurrences ~state:state.ty ~identity:state.identity

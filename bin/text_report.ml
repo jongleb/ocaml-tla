@@ -37,11 +37,37 @@ let print t =
         max width (String.length (call_text step.call)))
       11 steps
   in
+  let rec since before after =
+    let whole = Value.to_ocaml after in
+    match (before, after) with
+    | Value.Record earlier, Value.Record fields when String.length whole > 100
+      -> (
+        let change (name, value) =
+          let before = List.assoc name earlier in
+          if before = value then None
+          else Some (name ^ " = " ^ since before value)
+        in
+        match List.filter_map change fields with
+        | [] -> "the same state"
+        | changes when List.compare_lengths changes fields = 0 ->
+            "{ " ^ String.concat "; " changes ^ " }"
+        | changes -> "{ ... with " ^ String.concat "; " changes ^ " }")
+    | _ -> whole
+  in
+  let states =
+    List.map
+      (fun (step : Replay.step) ->
+        match step.outcome with Reached state -> Some state | Failed _ -> None)
+      steps
+  in
   List.iteri
     (fun index (step : Replay.step) ->
       let outcome =
         match step.outcome with
-        | Reached state -> Value.to_ocaml state
+        | Reached state ->
+            Option.fold ~none:(Value.to_ocaml state)
+              ~some:(fun before -> since before state)
+              (if index = 0 then None else List.nth states (index - 1))
         | Failed fault -> fault_text fault
       in
       let decided, note =

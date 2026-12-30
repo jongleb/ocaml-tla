@@ -732,6 +732,37 @@ let units =
         says =
           [ "action     spend"; "is_empty: a query"; "uses       Bank.less" ];
       };
+    Suite.test "an opaque type of a unit without an artifact" (fun () ->
+        Cli.within (fun directory ->
+            let model says =
+              Cli.compile directory
+                [
+                  ( "span.ml",
+                    "type t = Ms of int\n\
+                     let of_int n = Ms n\n\
+                     let to_int (Ms n) = n" );
+                  ("m.ml", says);
+                ];
+              Sys.remove (Filename.concat directory "span.cmt");
+              Cli.run ~directory [ "emit"; "m.cmt" ]
+            in
+            let keep = "let keep s = let _ = (Span.of_int s.n, 1) in s" in
+            let opaque = "[@@@tla.opaque: Span.t]\n" in
+            let expect (result : Cli.result) code part =
+              Suite.contains result.stdout ~part;
+              if result.code <> code then
+                Suite.fail "expected exit %d, got %d" code result.code
+            in
+            expect
+              (model (around (opaque ^ keep)))
+              0 "assuming   Span.t is opaque";
+            expect (model (around keep)) 2 "no implementation artifact";
+            expect
+              (model
+                 (around
+                    (opaque
+                   ^ "let keep s = { n = Span.to_int (Span.of_int s.n) }")))
+              2 "no implementation artifact"));
     Suite.test "T05 a hidden helper is not an action" (fun () ->
         Cli.within (fun directory ->
             Cli.compile directory bank_files;

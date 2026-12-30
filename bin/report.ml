@@ -71,15 +71,26 @@ let assumptions t =
         })
       analysis.opaque
     @ List.map
-        (fun ({ started; reason } : Analysis.startup) ->
+        (fun reason ->
+          let units =
+            List.filter_map
+              (fun (startup : Analysis.startup) ->
+                if String.equal startup.reason reason then Some startup.started
+                else None)
+              analysis.trusted
+          in
           {
             kind = "startup";
             description =
               Printf.sprintf "starting %s is harmless; not shown because of: %s"
-                started reason;
-            details = [ ("unit", `String started) ];
+                (String.concat ", " units) reason;
+            details =
+              [ ("units", `List (List.map (fun name -> `String name) units)) ];
           })
-        analysis.trusted
+        (List.sort_uniq String.compare
+           (List.map
+              (fun (startup : Analysis.startup) -> startup.reason)
+              analysis.trusted))
     @ List.map
         (fun ({ text; span; _ } : Model.choice) ->
           {

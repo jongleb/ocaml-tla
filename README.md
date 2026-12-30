@@ -229,7 +229,8 @@ A type can be kept out of the model too, along with its implementation:
 ```
 
 Functions of its unit that return the type are then assumed to neither fail nor have
-effects; the report lists this. Name the type the way `inspect` prints it.
+effects; the report lists this. Name the type the way `inspect` prints it. This is also how
+to use a type of a library that was installed without its `.cmt` files.
 
 Every unit that a model uses must be shown to start without failing. Libraries and PPXs often
 run code there that the model does not support. If you know it is harmless, say so in the

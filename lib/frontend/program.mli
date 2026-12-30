@@ -18,6 +18,8 @@ type binding = private {
 type value =
   | Binding of binding
   | Standard of string  (** A name exported by [Stdlib]. *)
+  | Foreign of { unit_name : string; reason : string }
+      (** Of a unit without an artifact. *)
   | Unresolved of string  (** Why there is no body to read. *)
 
 type scope
@@ -44,9 +46,16 @@ type collection = {
 
 and shape = Sets | Maps
 
+type hidden = private {
+  hidden_key : string;
+  hidden_name : string;
+  hidden_unit : string;  (** The unit that declares it. *)
+}
+(** One of the world's opaque types. *)
+
 type type_target =
   | Declared of declared_type
-  | Hidden of declared_type  (** One of the world's opaque types. *)
+  | Hidden of hidden
   | Predefined of string
   | Collected of collection
   | Unknown_type of string

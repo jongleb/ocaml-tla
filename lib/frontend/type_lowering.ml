@@ -151,7 +151,7 @@ let lowering () =
                  (fun (constructor : Types.constructor_declaration) ->
                    String.equal (Ident.name constructor.cd_id) name)
                  constructors)
-        | Hidden { type_name = name; _ }
+        | Hidden { hidden_name = name; _ }
         | Predefined name
         | Collected { made = { label = name; _ }; _ } ->
             Error (name ^ " has no inline record")
@@ -221,13 +221,13 @@ let lowering () =
         | (Sets | Maps), _ -> Error (made.label ^ ".t needs type arguments"))
     | Unknown_type reason, _ -> Error reason
     | Declared declared, _ -> declaration around declared arguments
-    | Hidden { type_key; type_name; declared_in; _ }, _ ->
+    | Hidden { hidden_key; hidden_name; hidden_unit }, _ ->
         Ok
           (Opaque
              {
-               opaque_key = applied type_key arguments;
-               opaque_name = type_name;
-               opaque_unit = (Program.scope_unit declared_in).name;
+               opaque_key = applied hidden_key arguments;
+               opaque_name = hidden_name;
+               opaque_unit = hidden_unit;
              })
   and labels_of ~instance around scope owner labels =
     let field (label : Types.label_declaration) () =
@@ -413,8 +413,9 @@ let instantiate ~scheme:schemes ~outer instance =
         | Collected a, Collected b
           when String.equal a.made.application b.made.application ->
             inside ()
-        | (Declared a, Declared b | Hidden a, Hidden b)
-          when String.equal a.type_key b.type_key ->
+        | Declared a, Declared b when String.equal a.type_key b.type_key ->
+            inside ()
+        | Hidden a, Hidden b when String.equal a.hidden_key b.hidden_key ->
             inside ()
         | _ -> bound)
     | Tpoly (scheme, []), _ -> visit bound scheme instance from

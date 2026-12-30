@@ -1849,7 +1849,12 @@ and captured_by closure =
             let name = Ident.unique_name id in
             Option.iter
               (fun local ->
-                if not (List.mem local !locals) then locals := local :: !locals)
+                if
+                  not
+                    (List.exists
+                       (fun other -> other.binder.id = local.binder.id)
+                       !locals)
+                then locals := local :: !locals)
               (Locals.find_opt name env.locals);
             Option.iter visit (Locals.find_opt name env.closures)
         | _ -> ()

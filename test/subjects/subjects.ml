@@ -422,6 +422,45 @@ let loops =
             s.total s.even);
     }
 
+let trees =
+  let open Semantics.Trees in
+  let rec tree = function
+    | Leaf -> "Leaf"
+    | Node { left; key; right } ->
+        Printf.sprintf "Node { left = %s; key = %d; right = %s }" (tree left)
+          key (tree right)
+  in
+  let rec rose (Rose (value, children)) =
+    Printf.sprintf "Rose (%b, %s)" value (list rose children)
+  in
+  let rec menu { title; entries } =
+    Printf.sprintf "{ title = %S; entries = %s }" title (list entry entries)
+  and entry = function
+    | Item n -> Printf.sprintf "Item %d" n
+    | Submenu inner -> "Submenu " ^ menu inner
+  in
+  semantics "Trees"
+    {
+      Native.init;
+      actions =
+        [
+          ("one", one);
+          ("two", two);
+          ("three", three);
+          ("drop", drop);
+          ("turn", turn);
+          ("nest", nest);
+          ("total", total);
+          ("reset", reset);
+        ];
+      steps = [];
+      properties = [ (property "Trees.sorted", sorted) ];
+      show =
+        (fun s ->
+          Printf.sprintf "{ tree = %s; files = %s; menu = %s; sum = %d }"
+            (tree s.tree) (rose s.files) (menu s.menu) s.sum);
+    }
+
 let patience =
   let open Semantics.Patience in
   let either name act =
@@ -795,6 +834,7 @@ let all =
     tallies;
     ranking;
     loops;
+    trees;
     semantics "Ticket"
       Semantics.Ticket.
         {

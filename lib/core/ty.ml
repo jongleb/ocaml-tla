@@ -23,13 +23,18 @@ and variant = {
   constructors : string * string list;
 }
 
-and sum = { sum_key : string; sum_name : string; cases : case * case list }
+and sum = {
+  sum_key : string;
+  sum_name : string;
+  cases : (case * case list) Lazy.t;
+}
+
 and case = { case_name : string; payload : t list }
 
 and record = {
   record_key : string;
   record_name : string;
-  fields : (string * t) list;
+  fields : (string * t) list Lazy.t;
 }
 
 and collection = {
@@ -42,7 +47,7 @@ and collection = {
 and keys = Integer_keys | String_keys
 and holds = Elements | Bindings of t
 
-type source = Integers | Strings | Lists | Hidden
+type source = Integers | Strings | Lists | Recursion | Hidden
 
 let rec equal a b =
   match (a, b) with
@@ -145,22 +150,37 @@ and component = function
     | Option _ | Result _ | Row _ | Record _ | Collection _ ) as ty ->
       to_string ty
 
+let children = function
+  | Unit | Bool | Int | String | Variant _ | Float | Opaque _
+  | Collection { holds = Elements; _ } ->
+      []
+  | List ty | Option ty | Collection { holds = Bindings ty; _ } -> [ ty ]
+  | Result { ok; error } -> [ ok; error ]
+  | Tuple types -> types
+  | Record { fields = (lazy fields); _ } -> List.map snd fields
+  | Sum { cases = (lazy (first, rest)); _ } | Row (first, rest) ->
+      List.concat_map (fun { payload; _ } -> payload) (first :: rest)
+
 let sources ty =
-  let rec visit = function
-    | Unit | Bool | Variant _ -> []
-    | Int -> [ Integers ]
-    | String -> [ Strings ]
-    | Float | Opaque _ -> [ Hidden ]
-    | List ty -> Lists :: visit ty
-    | Collection _ -> [ Lists ]
-    | Option ty -> visit ty
-    | Result { ok; error } -> visit ok @ visit error
-    | Tuple types -> List.concat_map visit types
-    | Record { fields; _ } -> List.concat_map (fun (_, ty) -> visit ty) fields
-    | Sum { cases = first, rest; _ } | Row (first, rest) ->
-        List.concat_map
-          (fun { payload; _ } -> List.concat_map visit payload)
-          (first :: rest)
+  let seen = Hashtbl.create 16 in
+  let rec visit ty =
+    match (ty, Hashtbl.find_opt seen (key ty)) with
+    | _, Some `Open -> [ Recursion ]
+    | _, Some `Closed -> []
+    | Int, None -> [ Integers ]
+    | String, None -> [ Strings ]
+    | (Float | Opaque _), None -> [ Hidden ]
+    | Collection _, None -> [ Lists ]
+    | List _, None -> Lists :: inside ty
+    | ( ( Unit | Bool | Variant _ | Sum _ | Option _ | Result _ | Row _
+        | Record _ | Tuple _ ),
+        None ) ->
+        inside ty
+  and inside ty =
+    Hashtbl.replace seen (key ty) `Open;
+    let found = List.concat_map visit (children ty) in
+    Hashtbl.replace seen (key ty) `Closed;
+    found
   in
   List.sort_uniq compare (visit ty)
 
@@ -174,11 +194,11 @@ let rec size ~count = function
   | Float | Opaque _ -> count Hidden
   | List _ | Collection _ -> count Lists
   | Variant { constructors = _, rest; _ } -> 1 + List.length rest
-  | Sum { cases = first, rest; _ } | Row (first, rest) ->
+  | Sum { cases = (lazy (first, rest)); _ } | Row (first, rest) ->
       total ~count (first :: rest)
   | Option ty -> total ~count (option_cases ty)
   | Result { ok; error } -> total ~count (result_cases ~ok ~error)
-  | Record { fields; _ } -> product ~count (List.map snd fields)
+  | Record { fields = (lazy fields); _ } -> product ~count (List.map snd fields)
   | Tuple types -> product ~count types
 
 and total ~count cases =
@@ -201,12 +221,12 @@ let rec enumerate ~values = function
       List.map
         (fun name -> Value.Constructor { type_name = variant_name; name })
         (first :: rest)
-  | Sum { sum_name; cases = first, rest; _ } ->
+  | Sum { sum_name; cases = (lazy (first, rest)); _ } ->
       tagged ~values sum_name (first :: rest)
   | Row (first, rest) -> tagged ~values row_name (first :: rest)
   | Option ty -> tagged ~values option_name (option_cases ty)
   | Result { ok; error } -> tagged ~values result_name (result_cases ~ok ~error)
-  | Record { fields; _ } ->
+  | Record { fields = (lazy fields); _ } ->
       List.map
         (fun values -> Value.Record (List.combine (List.map fst fields) values))
         (combinations ~values (List.map snd fields))
@@ -230,23 +250,14 @@ and combinations ~values = function
         (enumerate ~values ty)
 
 let part found ty =
+  let seen = Hashtbl.create 16 in
   let rec visit ty =
-    match found ty with
-    | Some _ as name -> name
-    | None -> (
-        match ty with
-        | Unit | Bool | Int | String | Variant _ | Float | Opaque _
-        | Collection { holds = Elements; _ } ->
-            None
-        | List ty | Option ty | Collection { holds = Bindings ty; _ } ->
-            visit ty
-        | Result { ok; error } -> List.find_map visit [ ok; error ]
-        | Tuple types -> List.find_map visit types
-        | Record { fields; _ } -> List.find_map (fun (_, ty) -> visit ty) fields
-        | Sum { cases = first, rest; _ } | Row (first, rest) ->
-            List.find_map
-              (fun { payload; _ } -> List.find_map visit payload)
-              (first :: rest))
+    if Hashtbl.mem seen (key ty) then None
+    else (
+      Hashtbl.replace seen (key ty) ();
+      match found ty with
+      | Some _ as name -> name
+      | None -> List.find_map visit (children ty))
   in
   visit ty
 

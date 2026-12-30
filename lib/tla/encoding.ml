@@ -103,7 +103,8 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
         (List.find_opt
            (fun name -> String.equal text (tag ~type_name name))
            (first :: rest))
-  | Sum { sum_name; cases = first, rest; _ }, `List (`String text :: items) ->
+  | ( Sum { sum_name; cases = (lazy (first, rest)); _ },
+      `List (`String text :: items) ) ->
       tagged sum_name (first :: rest) text items
   | Row (first, rest), `List (`String text :: items) ->
       tagged Ty.row_name (first :: rest) text items
@@ -140,7 +141,7 @@ let rec of_json (ty : Ty.t) (json : Yojson.Safe.t) =
   | Tuple types, `List items when List.compare_lengths types items = 0 ->
       let* values = all (List.combine types items) in
       Ok (Value.Tuple values)
-  | Record { fields; _ }, `Assoc members
+  | Record { fields = (lazy fields); _ }, `Assoc members
     when List.compare_lengths fields members = 0 ->
       let names = field_names (List.map fst fields) in
       let found =

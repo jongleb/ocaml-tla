@@ -107,7 +107,8 @@ let of_model (model : Model.t) =
                    Let ([ (name, merged) ], guarded (Name name)) ))
   in
   let field_name (record : Ty.record) name =
-    List.assoc name (Encoding.field_names (List.map fst record.fields))
+    List.assoc name
+      (Encoding.field_names (List.map fst (Lazy.force record.fields)))
   in
   let record_field (expr : Expr.t) name =
     match expr.ty with
@@ -676,7 +677,19 @@ let of_model (model : Model.t) =
   in
   let map =
     let text value = `String value in
+    let shown = Hashtbl.create 16 in
     let rec type_map (ty : Ty.t) : Yojson.Safe.t =
+      match ty with
+      | (Sum _ | Record _) when List.mem Ty.Recursion (Ty.sources ty) ->
+          let key = Ty.key ty in
+          if Hashtbl.mem shown key then
+            `Assoc
+              [ ("kind", text "reference"); ("name", text (Ty.to_string ty)) ]
+          else (
+            Hashtbl.replace shown key ();
+            describe ty)
+      | _ -> describe ty
+    and describe ty =
       let named kind name details =
         `Assoc ([ ("kind", text kind); ("name", text name) ] @ details)
       in
@@ -697,7 +710,7 @@ let of_model (model : Model.t) =
           ]
       in
       match ty with
-      | Sum { sum_name; cases = first, rest; _ } ->
+      | Sum { sum_name; cases = (lazy (first, rest)); _ } ->
           tagged sum_name (first :: rest)
       | Row (first, rest) -> tagged Ty.row_name (first :: rest)
       | Option ty -> tagged Ty.option_name (Ty.option_cases ty)
@@ -728,7 +741,7 @@ let of_model (model : Model.t) =
                      (fun name -> (Encoding.tag ~type_name name, text name))
                      (first :: rest)) );
             ]
-      | Record ({ record_name; fields; _ } as record) ->
+      | Record ({ record_name; fields = (lazy fields); _ } as record) ->
           named "record" record_name
             [
               ( "fields",

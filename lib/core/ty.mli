@@ -31,7 +31,8 @@ and variant = {
 and sum = {
   sum_key : string;  (** Identity of the declaration. *)
   sum_name : string;
-  cases : case * case list;  (** Never empty. *)
+  cases : (case * case list) Lazy.t;
+      (** Never empty. May lead back to this type. *)
 }
 (** A variant in which some constructor carries data. *)
 
@@ -40,7 +41,7 @@ and case = { case_name : string; payload : t list }
 and record = {
   record_key : string;  (** Identity of the declaration. *)
   record_name : string;
-  fields : (string * t) list;
+  fields : (string * t) list Lazy.t;  (** May lead back to this type. *)
 }
 
 and collection = {
@@ -55,7 +56,7 @@ and keys = Integer_keys | String_keys
 and holds = Elements | Bindings of t
 
 (** What gives a type more values than can be listed. *)
-type source = Integers | Strings | Lists | Hidden
+type source = Integers | Strings | Lists | Recursion | Hidden
 
 val equal : t -> t -> bool
 val key : t -> string
@@ -72,9 +73,10 @@ val sources : t -> source list
 (** Without duplicates; empty when every value can be listed. *)
 
 val size : count:(source -> int) -> t -> int
-(** Saturates at [max_int]. *)
+(** Saturates at [max_int]. Endless when [sources] has [Recursion]. *)
 
 val enumerate : values:(source -> Value.t list) -> t -> Value.t list
+(** Endless when [sources] has [Recursion]. *)
 
 val hidden_part : t -> string option
 (** The first [Float] or [Opaque] type inside, by name. *)

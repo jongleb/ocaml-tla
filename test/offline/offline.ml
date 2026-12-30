@@ -445,16 +445,57 @@ let unsupported =
       [ "[unsupported_state]"; "constructor M.t.A: it has its own result type" ];
     rejects "T08 unsupported payloads" "type t = A of char | B\nlet init = B"
       [ "constructor M.t.A: char is outside" ];
-    rejects "T08 recursive payloads"
-      "type t = Leaf | Node of t\nlet init = Leaf" [ "M.t is recursive" ];
+    accepts "recursive types"
+      "type t = Leaf | Node of t\n\
+       let init = Leaf\n\
+       let grow (s : t) = Node s\n\
+       let[@tla.invariant] any (s : t) = s = s"
+      [ "action     grow" ];
+    accepts "types that lead to each other through abbreviations"
+      "type t = forest\n\
+       and forest = node list\n\
+       and node = { size : int; below : t }\n\
+       let init : t = []\n\
+       let grow (s : t) : t = [ { size = 1; below = s } ]\n\
+       let[@tla.invariant] any (s : t) = s = s"
+      [ "action     grow" ];
+    accepts "a type inside an instance of itself"
+      "type 'a box = Empty | Box of 'a * 'a box\n\
+       type t = T of t box | End\n\
+       let init = End\n\
+       let grow s = T (Box (s, Empty))\n\
+       let[@tla.invariant] any (s : t) = s = s"
+      [ "action     grow" ];
+    rejects "recursion with other type arguments"
+      "type 'a deep = Flat | Deep of ('a * 'a) deep\n\
+       type t = int deep\n\
+       let init : t = Flat"
+      [ "[unsupported_state]"; "M.deep is recursive with other type arguments" ];
+    rejects "unsupported data inside a recursive type"
+      "type t = Leaf | Node of t * char\nlet init = Leaf"
+      [ "[unsupported_state]"; "constructor M.t.Node: char is outside" ];
+    rejects "a recursive parameter"
+      "type t = Leaf | Node of t\n\
+       type add = Stop | Add of add\n\
+       let init = Leaf\n\
+       let grow (s : t) (_ : add) = s"
+      [ "[unsupported_parameter]"; "M.grow contains a recursive type" ];
+    rejects "a hidden part of a recursive type is not compared"
+      "type t = Leaf | Node of t * float\n\
+       let init = Leaf\n\
+       let grow (s : t) = Node (s, 1.)\n\
+       let[@tla.invariant] bare s = s = Node (Leaf, 1.)"
+      [ "compares values with a float inside" ];
     rejects "a state type with a parameter"
       "type 'a t = Box of 'a\nlet init = Box 1"
       [ "[unsupported_state]"; "needs type arguments" ];
-    rejects "T08 recursion through a parameter"
+    accepts "recursion through a parameter"
       "type 'a box = Leaf | Box of 'a box\n\
        type t = int box\n\
-       let init : t = Leaf"
-      [ "M.box is recursive" ];
+       let init : t = Leaf\n\
+       let grow (s : t) : t = Box s\n\
+       let[@tla.invariant] any (s : t) = s = s"
+      [ "action     grow" ];
     rejects "inline records over several parameters"
       "type ('a, 'b) two = Two of { a : 'a; b : 'b }\n\
        type t = (int, bool) two\n\

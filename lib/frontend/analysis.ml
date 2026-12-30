@@ -196,6 +196,7 @@ let run request =
             match source with
             | Integers | Strings -> ()
             | Lists -> refuse "a list"
+            | Recursion -> refuse "a recursive type"
             | Hidden -> refuse "a float or an opaque value")
           sources;
         Option.iter
@@ -223,6 +224,7 @@ let run request =
                 | Integers -> "an int"
                 | Strings -> "a string"
                 | Lists -> "a list"
+                | Recursion -> "a recursive type"
                 | Hidden -> "an opaque value"
               in
               ( 1,

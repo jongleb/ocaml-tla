@@ -463,6 +463,27 @@ let () =
           };
         checked
           {
+            title = "a counterexample with a recursive value";
+            source =
+              "type tree = Leaf | Node of tree * int * tree\n\
+               type t = { tree : tree }\n\
+               let init = { tree = Leaf }\n\
+               let rec add n = function\n\
+               | Leaf -> Node (Leaf, n, Leaf)\n\
+               | Node (l, k, r) -> if n < k then Node (add n l, k, r) else \
+               Node (l, k, add n r)\n\
+               let two s = { tree = add 2 s.tree }\n\
+               let one s = { tree = add 1 s.tree }\n\
+               let rec size = function Leaf -> 0 | Node (l, _, r) -> size l + \
+               1 + size r\n\
+               let[@tla.invariant] balanced s = match s.tree with Node (Leaf, \
+               2, r) -> size r < 1 | _ -> true";
+            arguments = [];
+            code = 1;
+            says = [ "2  two"; "tree = Node (Leaf, 2, Node (Leaf, 2, Leaf))" ];
+          };
+        checked
+          {
             title = "a trace names the items its choices are for";
             source =
               "type t = { items : float list; n : int }\n\

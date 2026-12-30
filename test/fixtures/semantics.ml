@@ -637,3 +637,46 @@ module Loops = struct
 
   let[@tla.step] near before after = sum after.ready < sum before.ready + 4
 end
+
+module Trees = struct
+  type tree = Leaf | Node of { left : tree; key : int; right : tree }
+  type 'a rose = Rose of 'a * 'a rose list
+  type menu = { title : string; entries : entry list }
+  and entry = Item of int | Submenu of menu
+  type t = { tree : tree; files : bool rose; menu : menu; sum : int }
+
+  let init = { tree = Leaf; files = Rose (true, [ Rose (false, []) ]); menu = { title = "top"; entries = [ Item 1 ] }; sum = 0 }
+
+  let rec insert key = function
+    | Leaf -> Node { left = Leaf; key; right = Leaf }
+    | Node node as tree ->
+        if key < node.key then Node { node with left = insert key node.left }
+        else if key > node.key then Node { left = node.left; key = node.key; right = insert key node.right }
+        else tree
+
+  let rec keys = function Leaf -> [] | Node { left; key; right } -> keys left @ (key :: keys right)
+  let rec smallest = function Leaf -> None | Node { left = Leaf; key; _ } -> Some key | Node { left; _ } -> smallest left
+
+  let rec remove wanted = function
+    | Leaf -> Leaf
+    | Node { left; key; right } when key = wanted -> (
+        match smallest right with None -> left | Some next -> Node { left; key = next; right = remove next right })
+    | Node { left; key; right } -> Node { left = remove wanted left; key; right = remove wanted right }
+
+  let rec flip (Rose (value, children)) = Rose (not value, List.map flip children)
+  let rec items menu = List.fold_left (fun sum entry -> match entry with Item n -> sum + n | Submenu inner -> sum + items inner) 0 menu.entries
+  let rec depth menu = List.fold_left (fun deepest entry -> match entry with Item _ -> deepest | Submenu inner -> max deepest (1 + depth inner)) 0 menu.entries
+
+  let one s = { s with tree = insert 1 s.tree }
+  let two s = { s with tree = insert 2 s.tree }
+  let three s = { s with tree = insert 3 s.tree }
+  let drop s = { s with tree = remove 2 s.tree }
+  let turn s = { s with files = flip s.files }
+  let nest s = if depth s.menu > 1 then s else { s with menu = { title = "sub"; entries = [ Submenu s.menu; Item 2 ] } }
+  let total s = { s with sum = items s.menu }
+  let reset s = if s.tree = Node { left = Leaf; key = 3; right = Leaf } then { s with tree = Leaf; menu = init.menu } else s
+
+  let[@tla.invariant] sorted s =
+    let rec go = function a :: (b :: _ as rest) -> a < b && go rest | [] | [ _ ] -> true in
+    go (keys s.tree)
+end

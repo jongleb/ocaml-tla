@@ -119,7 +119,7 @@ let withdraw s amount = ...
 ```
 
 or `--domain withdraw.amount=10,20,50`. Strings are quoted in both, and one list may
-hold both kinds. A list cannot be a parameter of an action. An action may have at
+hold both kinds. A list or a recursive type cannot be a parameter of an action. An action may have at
 most 10,000 argument combinations.
 
 Run `inspect` to see what was picked and what was left out, and why.
@@ -172,8 +172,8 @@ With `(lang dune 3.21)`, this fails `dune runtest` when a property breaks:
 ## Supported OCaml
 
 Supported: `unit`, `bool`, `int`, `float`, `string`, `option`, `result`, `list`, tuples, immutable
-records, variants with or without data, including inline records and instances of
-parameterized types, polymorphic variants; `let`, local functions, functions that take
+records, variants with or without data, including inline records, recursive types and
+instances of parameterized types, polymorphic variants; `let`, local functions, functions that take
 functions, `let*` and other binding operators, `if`, exhaustive `match` with nested
 patterns, `|`, `as` and `when`, recursive functions, record updates, direct calls between modules,
 labeled arguments; `+`, `-`, `min`, `max`, comparisons, `=`, `<>`, `not`, `&&`,
@@ -232,7 +232,8 @@ ends as inconclusive when the time runs out.
 
 Anything else that an action, `init` or a property reaches is refused, with its
 location and call chain. That includes mutation, exceptions, functions
-as data, recursive functions that take functions, optional arguments, characters, recursive types, labeled tuples, other functors and
+as data, recursive functions that take functions, optional arguments, characters, recursive
+polymorphic variants, types that contain themselves with other arguments, labeled tuples, other functors and
 multiplication. Such code is fine where the model does not reach it, as long as
 loading the module does not run it.
 

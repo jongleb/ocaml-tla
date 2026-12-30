@@ -14,6 +14,7 @@ let bank ~init ~balance ~is_frozen ~withdraw ~freeze ~unfreeze property =
   {
     Native.init;
     actions = withdraw @ [ ("freeze", freeze); ("unfreeze", unfreeze) ];
+    steps = [];
     properties = [ property ];
     show =
       (fun s ->
@@ -82,6 +83,7 @@ let orders =
               ( "refund " ^ nested (option (nested payment)) how,
                 fun s -> refund s how ))
             (None :: List.map Option.some payments);
+      steps = [];
       properties = [ (property "Orders.positive", positive) ];
       show =
         (fun s ->
@@ -107,6 +109,7 @@ let mixed_payloads =
     {
       Native.init;
       actions = [ ("step", step) ];
+      steps = [];
       properties = [ (property "Mixed_payloads.distinct", distinct) ];
       show =
         (fun s ->
@@ -125,6 +128,7 @@ let alternatives =
     {
       Native.init;
       actions = [ ("next", next); ("close", close) ];
+      steps = [];
       properties = [ (property "Alternatives.bounded", bounded) ];
       show =
         (function
@@ -160,6 +164,7 @@ let guards =
                         (Jump (Some (n, on))))
                     [ false; true ])
              domain;
+      steps = [];
       properties = [ (property "Guards.low", low) ];
       show =
         (fun s ->
@@ -195,6 +200,7 @@ let library =
             (fun damaged ->
               (Printf.sprintf "return %b" damaged, fun s -> return s damaged))
             [ false; true ];
+      steps = [];
       properties = [ (property "Library.intact", intact) ];
       show =
         (fun s ->
@@ -225,6 +231,7 @@ let queue =
             ("shuffle", shuffle);
             ("checked", checked);
           ];
+      steps = [];
       properties = [ (property "Queue.small", small) ];
       show =
         (fun s ->
@@ -241,6 +248,7 @@ let backoff =
     {
       Native.init;
       actions = [ ("fire", fire); ("retry", retry); ("strict", strict) ];
+      steps = [];
       properties = [ (property "Backoff.short", short) ];
       show =
         (fun s ->
@@ -278,6 +286,7 @@ let till =
             ("settle", fun s -> Option.value ~default:s (Option.join (settle s)));
             ("audit", fun s -> fst (audit s));
           ];
+      steps = [];
       properties = [ (property "Till.paid", paid) ];
       show =
         (fun s ->
@@ -306,6 +315,7 @@ let patience =
               either (Printf.sprintf "reply %b" loud) (fun s ->
                   Option.fold ~none:s ~some:fst (reply s loud)))
             [ false; true ];
+      steps = [];
       properties = [ (property "Patience.fresh", fresh) ];
       show =
         (fun s ->
@@ -349,6 +359,7 @@ let budget =
       Native.init;
       actions =
         (("start", start) :: either "sweep" sweep) @ either "weigh" weigh;
+      steps = [];
       properties = [ (property "Budget.rested", rested) ];
       show =
         (fun s ->
@@ -383,6 +394,7 @@ let parcel =
             ("arrive", fun s -> kept s (Result.map snd (arrive s)));
             ("note", note);
           ];
+      steps = [];
       properties = [ (property "Parcel.known", known) ];
       show =
         (fun s ->
@@ -405,6 +417,7 @@ let light =
     {
       Native.init;
       actions = [ ("next", next); ("stop", stop) ];
+      steps = [];
       properties = [ (property "Light.shines", shines) ];
       show =
         (function
@@ -432,6 +445,7 @@ let products =
           ("paint " ^ cell c, fun s -> paint s c))
       @ both (fun c flag -> ("mix " ^ pair (flag, c), fun s -> mix s (flag, c)))
       @ [ ("turn", turn); ("wait ()", fun s -> wait s ()) ];
+    steps = [];
     properties = [ (property "Products.idle_forever", idle_forever) ];
     show =
       (fun s ->
@@ -451,6 +465,7 @@ let all =
              {
                init;
                actions = [ ("increment", increment) ];
+               steps = [];
                properties = [ ("Counter.small", small) ];
                show = (fun s -> Printf.sprintf "{ count = %d }" s.count);
              } ));
@@ -461,6 +476,7 @@ let all =
              {
                init;
                actions = [ ("increment", increment) ];
+               steps = [];
                properties = [ ("Counter_fixed.small", small) ];
                show = (fun s -> Printf.sprintf "{ count = %d }" s.count);
              } ));
@@ -471,6 +487,7 @@ let all =
              {
                init;
                actions = [ ("increment", increment) ];
+               steps = [];
                properties = [ ("Counter_five.small", small) ];
                show = (fun s -> Printf.sprintf "{ count = %d }" s.count);
              } ));
@@ -489,6 +506,7 @@ let all =
                     (fun n ->
                       (Printf.sprintf "withdraw %d" n, fun s -> withdraw s n))
                     [ 10; 20; 50 ];
+                steps = [];
                 properties = [ ("Wallet.Wallet.non_negative", non_negative) ];
                 show = (fun s -> Printf.sprintf "{ balance = %d }" s.balance);
               } );
@@ -539,6 +557,7 @@ let all =
         {
           init;
           actions = [ ("swap", swap); ("rebuild", rebuild) ];
+          steps = [];
           properties = [ (property "Swap.sum", sum) ];
           show =
             (fun s -> Printf.sprintf "{ left = %d; right = %d }" s.left s.right);
@@ -548,6 +567,7 @@ let all =
         {
           init;
           actions = [ ("step", step) ];
+          steps = [];
           properties = [ (property "Shadow.small", small) ];
           show = string_of_int;
         };
@@ -556,6 +576,7 @@ let all =
         {
           init;
           actions = [ ("decrease", decrease) ];
+          steps = [];
           properties = [ (property "Operators.bounded", bounded) ];
           show = (fun s -> Printf.sprintf "{ n = %d }" s.n);
         };
@@ -565,6 +586,7 @@ let all =
         {
           init;
           actions = [ ("skip", skip) ];
+          steps = [];
           properties = [ (property "Lazy_branches.fits", fits) ];
           show = (fun s -> Printf.sprintf "{ n = %d }" s.n);
         };
@@ -573,6 +595,7 @@ let all =
         {
           init;
           actions = [ ("noop", noop); ("same", same) ];
+          steps = [];
           properties = [ (property "Quiet.always", always) ];
           show = string_of_bool;
         };
@@ -581,6 +604,7 @@ let all =
         {
           init;
           actions = [ ("push", push) ];
+          steps = [];
           properties = [];
           show = (fun s -> Printf.sprintf "{ n = %d }" s.n);
         };
@@ -589,6 +613,7 @@ let all =
         {
           init;
           actions = [ ("flip", flip); ("check", check) ];
+          steps = [];
           properties = [];
           show = (function On -> "On" | Off -> "Off");
         };
@@ -597,6 +622,7 @@ let all =
         {
           init;
           actions = [ ("keep", keep) ];
+          steps = [];
           properties =
             [
               (property "False_start.fine", fine);
@@ -609,6 +635,7 @@ let all =
         {
           init;
           actions = [ ("next", next) ];
+          steps = [];
           properties = [ (property "Polymorphic_helper.small", small) ];
           show = (fun s -> Printf.sprintf "{ a = %d; b = %b }" s.a s.b);
         };
@@ -624,11 +651,40 @@ let all =
     budget;
     parcel;
     light;
+    semantics "Ticket"
+      Semantics.Ticket.
+        {
+          init;
+          actions = [ ("note", note); ("close", close); ("restore", restore) ];
+          properties = [];
+          steps =
+            [
+              (property "Ticket.keeps_notes", keeps_notes);
+              (property "Ticket.stays_closed", stays_closed);
+            ];
+          show =
+            (fun s ->
+              Printf.sprintf "{ phase = %s; notes = %d }"
+                (match s.phase with Open -> "Open" | Closed -> "Closed")
+                s.notes);
+        };
+    semantics "Version"
+      Semantics.Version.
+        {
+          init;
+          actions = [ ("edit", edit); ("save", save) ];
+          properties = [ (property "Version.small", small) ];
+          steps = [ (property "Version.moves", moves) ];
+          show =
+            (fun s ->
+              Printf.sprintf "{ number = %d; dirty = %b }" s.number s.dirty);
+        };
     semantics "Overflowing"
       Semantics.Overflowing.
         {
           init;
           actions = [ ("grow", grow); ("none", none) ];
+          steps = [];
           properties = [];
           show =
             (fun s ->
@@ -639,6 +695,7 @@ let all =
         {
           init;
           actions = [ ("next", next) ];
+          steps = [];
           properties = [ (property "Options.small", small) ];
           show = option string_of_int;
         };

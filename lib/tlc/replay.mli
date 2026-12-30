@@ -26,6 +26,6 @@ type witness = { finding : finding; steps : step list }
 
 val run :
   Ocaml_tla_emit.Spec.t ->
-  invariant:string ->
+  check:string ->
   Yojson.Safe.t ->
   (witness, string) result

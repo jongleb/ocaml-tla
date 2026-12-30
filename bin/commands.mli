@@ -9,7 +9,7 @@ type selection = {
   file : string;
   module_path : string list;
   includes : string list;
-  policies : string list list;
+  policies : Analysis.policy list;
   overrides : Analysis.override list;
   format : format;
 }

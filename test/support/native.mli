@@ -4,6 +4,7 @@ type 's subject = {
   init : 's;
   actions : (string * ('s -> 's)) list;  (** Named as the CLI prints calls. *)
   properties : (string * ('s -> bool)) list;
+  steps : (string * ('s -> 's -> bool)) list;
   show : 's -> string;
 }
 

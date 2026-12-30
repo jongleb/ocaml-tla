@@ -26,7 +26,7 @@ type observed =
   | Normal of Value.t
   | Faulted of { tag : string; last : Yojson.Safe.t }
 
-let run (spec : Spec.t) ~invariant json =
+let run (spec : Spec.t) ~check json =
   let ( let* ) = Result.bind in
   let model = spec.model in
   let rec all visit = function
@@ -195,20 +195,33 @@ let run (spec : Spec.t) ~invariant json =
   let* steps =
     follow 1 { call = Init; outcome = first } (List.tl states) labels
   in
-  let last = (List.nth steps (List.length steps - 1)).outcome in
-  let evaluate (property : Model.property) state =
-    call property.func [ state ]
+  let reached =
+    List.filter_map
+      (fun step ->
+        match step.outcome with Reached state -> Some state | Failed _ -> None)
+      (List.rev steps)
   in
+  let evaluate (property : Model.property) =
+    match (property.scope, reached) with
+    | Every_state, state :: _ -> Ok (call property.func [ state ])
+    | Every_step, after :: before :: _ ->
+        Ok (call property.func [ before; after ])
+    | Every_state, [] | Every_step, ([] | [ _ ]) ->
+        Error ("the TLC trace is too short for " ^ property.name)
+  in
+  let last = (List.nth steps (List.length steps - 1)).outcome in
   let* finding =
-    match (List.assoc_opt invariant spec.checks, last) with
-    | None, _ -> Error ("TLC reported an unknown invariant " ^ invariant)
-    | Some (Holds property), Reached state -> (
-        match evaluate property state with
+    match (List.assoc_opt check spec.checks, last) with
+    | None, _ -> Error ("TLC reported an unknown property " ^ check)
+    | Some (Holds property), Reached _ -> (
+        let* result = evaluate property in
+        match result with
         | Ok (Bool false) -> Ok (Property_violated property)
         | Ok _ | Error _ ->
             Error ("replay finds that " ^ property.name ^ " holds"))
-    | Some (Evaluates property), Reached state -> (
-        match evaluate property state with
+    | Some (Evaluates property), Reached _ -> (
+        let* result = evaluate property in
+        match result with
         | Error fault -> Ok (Evaluation_failed fault)
         | Ok _ ->
             Error ("replay evaluates " ^ property.name ^ " without failure"))

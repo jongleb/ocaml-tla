@@ -19,5 +19,7 @@ type t =
       (** The value at [last] of a function defined by recursion from 0. *)
   | Set of t list
   | Exists of (string * t) list * t
+  | Always of { action : t; unless_same : string }
+      (** Holds for every step that changes the variable. *)
 
 val print : Format.formatter -> t -> unit

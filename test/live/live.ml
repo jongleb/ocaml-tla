@@ -271,6 +271,68 @@ let () =
           };
         checked
           {
+            title = "a step back to a known state is checked";
+            source =
+              start
+              ^ "let init = { n = 0 }\n\
+                 let up s = if s.n < 2 then { n = s.n + 1 } else s\n\
+                 let back s = if s.n = 2 then { n = 1 } else s\n\
+                 let[@tla.step] grows before after = after.n > before.n";
+            arguments = [];
+            code = 1;
+            says =
+              [
+                "VIOLATION  M.grows  (m.ml:5:0)";
+                "2  up           { n = 2 }";
+                "3  back         { n = 1 }";
+              ];
+          };
+        checked
+          {
+            title = "a violated step in the JSON report";
+            source =
+              start
+              ^ "let init = { n = 0 }\n\
+                 let up s = { n = (if s.n = 0 then 1 else 0) }\n\
+                 let[@tla.step] grows before after = after.n > before.n";
+            arguments = [ "--json" ];
+            code = 1;
+            says = [ "\"kind\": \"step\""; "\"steps\": ["; "\"index\": 2" ];
+          };
+        checked
+          {
+            title = "an assertion failing in a property of steps";
+            source =
+              start
+              ^ "let init = { n = 0 }\n\
+                 let up s = if s.n < 2 then { n = s.n + 1 } else s\n\
+                 let[@tla.step] fine before after = assert (after.n < 2); \
+                 before.n < 9";
+            arguments = [];
+            code = 1;
+            says = [ "VIOLATION  assertion failed in M.fine"; "2  up" ];
+          };
+        checked
+          {
+            title = "a failed call is not a step";
+            source =
+              start
+              ^ "let init = { n = 0 }\n\
+                 let up s = if s.n < 2 then { n = s.n + 1 } else s\n\
+                 let stop s = assert (s.n < 2); s\n\
+                 let[@tla.step] grows before after = after.n > before.n";
+            arguments = [];
+            code = 1;
+            says = [ "VIOLATION  assertion failed in M.stop"; "3  stop" ];
+          };
+        range "range escape in a property of steps"
+          (start
+         ^ "let init = { n = 1 }\n\
+            let up s = if s.n < 3 then { n = s.n + 1 } else s\n\
+            let[@tla.step] ok before after = before.n + 1_000_000 > after.n")
+          "M.ok";
+        checked
+          {
             title = "names with quotes, underscores and clashes";
             source =
               "type t = { a' : int; a_q : int; _0 : bool }\n\
@@ -381,10 +443,11 @@ let () =
           {
             title = "a real run that exceeds its time limit";
             source =
-              start
-              ^ "let init = { n = 0 }\n\
-                 let up s = if s.n < 900_000 then { n = s.n + 1 } else s"
-              ^ property;
+              "type t = { a : int; b : int }\n\
+               let init = { a = 0; b = 0 }\n\
+               let left s = if s.a < 900_000 then { s with a = s.a + 1 } else s\n\
+               let right s = if s.b < 900_000 then { s with b = s.b + 1 } else s\n\
+               let[@tla.invariant] ok s = s.a >= 0";
             arguments = [ "--timeout"; "1.5" ];
             code = 4;
             says = [ "[timeout]" ];

@@ -8,11 +8,14 @@ type override = {
   values : Annotation.literal list;
 }
 
+type policy = { path : string list; scope : Model.scope }
+(** A property named from outside; the path starts with the unit. *)
+
 type request = {
   unit : Compiled_unit.t;
   store : Unit_store.t;
   module_path : string list;  (** Empty when no module was requested. *)
-  policies : string list list;  (** Split paths, unit first. *)
+  policies : policy list;
   overrides : override list;
   locate_unit : string -> (string, string) result;
       (** From the name in the source to the compiled unit's name. *)
@@ -36,7 +39,7 @@ type t = {
   state : Ty.t option;
   init : (string * Span.t) option;
   actions : action list;
-  invariants : Model.property list;
+  properties : Model.property list;
   excluded : exclusion list;
   dependencies : string list;  (** Private definitions the model relies on. *)
   opaque : string list;  (** Types taken as opaque, by name. *)

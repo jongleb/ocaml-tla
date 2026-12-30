@@ -40,6 +40,15 @@ let print t =
             source action.action_span;
           ]
       in
+      let properties scope =
+        `List
+          (List.filter_map
+             (fun (p : Model.property) ->
+               if p.scope = scope then
+                 Some (`Assoc [ ("name", `String p.name); source p.span ])
+               else None)
+             a.properties)
+      in
       `Assoc
         [
           ("root", `String a.root);
@@ -57,12 +66,8 @@ let print t =
                 `Assoc [ ("name", `String name); source span ])
               a.init );
           ("actions", `List (List.map action a.actions));
-          ( "invariants",
-            `List
-              (List.map
-                 (fun (p : Model.property) ->
-                   `Assoc [ ("name", `String p.name); source p.span ])
-                 a.invariants) );
+          ("invariants", properties Every_state);
+          ("steps", properties Every_step);
           ( "assertions",
             `List
               (List.map
@@ -100,7 +105,10 @@ let print t =
         `Assoc [ ("kind", `String kind); ("name", `String name); source span ]
       in
       match witness.finding with
-      | Property_violated p -> failure "invariant" p.name p.span
+      | Property_violated ({ scope = Every_state; _ } as p) ->
+          failure "invariant" p.name p.span
+      | Property_violated ({ scope = Every_step; _ } as p) ->
+          failure "step" p.name p.span
       | Evaluation_failed (At { kind = Assertion; owner; span; _ }) ->
           failure "assertion" owner span
       | Evaluation_failed (At { kind = Range; owner; span; _ }) ->

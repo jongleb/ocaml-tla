@@ -7,7 +7,7 @@ type statistics = { generated : int; distinct : int; queued : int }
 (** How the run ended, read from message codes and the exit status. *)
 type ending =
   | Completed of statistics
-  | Violated of string * statistics option  (** The TLA+ invariant. *)
+  | Violated of string * statistics option  (** The TLA+ operator. *)
   | Exhausted of string
   | Broken of string
 

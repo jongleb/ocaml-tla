@@ -24,7 +24,8 @@ type action = {
   span : Span.t;
 }
 
-type property = { name : string; func : string; span : Span.t }
+type scope = Every_state | Every_step
+type property = { name : string; func : string; scope : scope; span : Span.t }
 
 type t = {
   root : string;

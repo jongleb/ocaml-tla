@@ -272,6 +272,29 @@ let discovery =
       (around "let keep s = { n = s.n }"
       ^ "module Other = struct let[@tla.invariant] lost (s : t) = s.n = 1 end")
       [ "[invariant_not_checked]" ];
+    accepts "a property of steps is enough"
+      (start
+     ^ "let keep s = { n = s.n }\n\
+        let[@tla.step] same before after = before.n = after.n")
+      [
+        "step       M.same  (m.ml:4:0)"; "excluded   same: a property of steps";
+      ];
+    rejects "a property of steps over one state"
+      (around "let keep s = { n = s.n }\nlet[@tla.step] one s = s.n = 0")
+      [ "[invalid_step]"; "M.t -> M.t -> bool" ];
+    rejects "an invariant over two states"
+      (around
+         "let keep s = { n = s.n }\nlet[@tla.invariant] two a b = a.n = b.n")
+      [ "[invalid_invariant]"; "an invariant is M.t -> bool" ];
+    rejects "an invariant that is also a property of steps"
+      (around
+         "let keep s = { n = s.n }\n\
+          let[@tla.invariant] [@tla.step] two a b = a.n = b.n")
+      [ "[conflicting_attributes]" ];
+    accepts "properties of steps outside the root are reported"
+      (around "let keep s = { n = s.n }"
+      ^ "module Other = struct let[@tla.step] lost (a : t) b = a = b end")
+      [ "[step_not_checked]" ];
     accepts "T06 the last of repeated names wins"
       (around "let keep (s : t) = ignore s; 1\nlet keep s = { n = s.n }")
       [ "action     keep" ];
@@ -624,6 +647,20 @@ let units =
         code = 0;
         says = [ "invariant  Policy.ok" ];
       };
+    answers "an external property of steps"
+      {
+        files = policy "let ok a b = Bank.balance a >= Bank.balance b";
+        command = [ "emit"; "bank.cmt"; "--step"; "Policy.ok" ];
+        code = 0;
+        says = [ "step       Policy.ok" ];
+      };
+    answers "an unknown external property of steps"
+      {
+        files = bank_files;
+        command = [ "emit"; "bank.cmt"; "--step"; "Bank.nope" ];
+        code = 2;
+        says = [ "[unknown_step]"; "--step Bank.nope" ];
+      };
     answers "T05 policy over the wrong type"
       {
         files = policy "let ok n = n >= 0";
@@ -933,7 +970,10 @@ type impostor = {
 (** What a stand-in for java does. *)
 
 let backend =
-  let source = around "let up s = if s.n < 3 then { n = s.n + 1 } else s" in
+  let source =
+    around "let up s = if s.n < 3 then { n = s.n + 1 } else s"
+    ^ "let[@tla.step] grows before after = after.n > before.n"
+  in
   let message code severity body =
     Printf.sprintf "@!@!@STARTMSG %d:%d @!@!@\n%s\n@!@!@ENDMSG %d @!@!@\n" code
       severity body code
@@ -948,6 +988,10 @@ let backend =
   in
   let violated =
     message 2110 1 "Invariant Inv_M_ok is violated." ^ statistics ^ finished
+  in
+  let stepped =
+    message 2112 1 "Action property Step_M_grows is violated."
+    ^ statistics ^ finished
   in
   let print text code =
     Printf.sprintf "cat <<'EOF'\n%sEOF\nexit %d" text code
@@ -1040,6 +1084,18 @@ let backend =
       (broken ~trace:"{\"counter" (print violated 12) "not valid JSON");
     case "a witness that violates nothing"
       (broken ~trace:(trace [ state 1 "none" "0" ]) (print violated 12) "holds");
+    case "a step that violates nothing"
+      (broken
+         ~trace:(trace [ state 1 "none" "0"; state 2 "none" "1" ])
+         (print stepped 13) "M.grows holds");
+    case "a violated step without a step"
+      (broken
+         ~trace:(trace [ state 1 "none" "0" ])
+         (print stepped 13) "too short for M.grows");
+    case "a violated step with the status of an invariant"
+      (broken
+         ~trace:(trace [ state 1 "none" "0"; state 2 "none" "1" ])
+         (print stepped 12) "[backend_failed]");
     case "a tampered transition"
       (broken
          ~trace:(trace [ state 1 "none" "0"; state 2 "none" "-5" ])
@@ -1067,7 +1123,7 @@ let backend =
             (message 2110 1 "Invariant Other is violated."
             ^ statistics ^ finished)
             12)
-         "unknown invariant");
+         "unknown property");
     Suite.test "T13 missing java" (fun () ->
         Cli.within (fun directory ->
             Cli.compile directory [ ("m.ml", source) ];

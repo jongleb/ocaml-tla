@@ -17,6 +17,7 @@ type t =
   | Iterate of { name : string; index : string; last : t; body : t }
   | Set of t list
   | Exists of (string * t) list * t
+  | Always of { action : t; unless_same : string }
 
 let rec print ppf expression =
   let open Format in
@@ -62,3 +63,5 @@ let rec print ppf expression =
   | Exists (bounds, body) ->
       let bound ppf (name, set) = fprintf ppf "%s \\in %a" name print set in
       fprintf ppf "@[<hov 2>(\\E %a :@ %a)@]" (commas bound) bounds print body
+  | Always { action; unless_same } ->
+      fprintf ppf "@[<hov 2>[][%a]_%s@]" print action unless_same

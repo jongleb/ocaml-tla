@@ -34,7 +34,12 @@ type action = {
   span : Span.t;
 }
 
-type property = { name : string; func : string; span : Span.t }
+(** What a property is asked about. *)
+type scope =
+  | Every_state
+  | Every_step  (** A call that changes the state; the state before is first. *)
+
+type property = { name : string; func : string; scope : scope; span : Span.t }
 
 type t = {
   root : string;

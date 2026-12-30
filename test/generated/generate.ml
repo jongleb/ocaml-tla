@@ -170,8 +170,8 @@ let model seed =
       @ [
           "    ];";
           Printf.sprintf
-            "    properties = [ (\"Generated_models.%s.limited\", limited); \
-             (\"Generated_models.%s.related\", related) ];"
+            "    steps = []; properties = [ (\"Generated_models.%s.limited\", \
+             limited); (\"Generated_models.%s.related\", related) ];"
             name name;
           "    show = (fun s -> Printf.sprintf \"{ a = %d; b = %d; on = %b; \
            mode = %s }\" s.a s.b s.on (match s.mode with Low -> \"Low\" | Mid \
@@ -295,7 +295,8 @@ let payload_model seed =
       @ [
           "    ];";
           Printf.sprintf
-            "    properties = [ (\"Generated_models.%s.limited\", limited) ];"
+            "    steps = []; properties = [ (\"Generated_models.%s.limited\", \
+             limited) ];"
             name;
           "    show = (fun s -> Printf.sprintf \"{ a = %d; last = %s; event = \
            %s }\" s.a (match s.last with None -> \"None\" | Some n -> \

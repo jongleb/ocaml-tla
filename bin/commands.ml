@@ -9,7 +9,7 @@ type selection = {
   file : string;
   module_path : string list;
   includes : string list;
-  policies : string list list;
+  policies : Analysis.policy list;
   overrides : Analysis.override list;
   format : format;
 }
@@ -61,7 +61,7 @@ let analyse selection =
         Dune_workspace.prepare ~source:selection.file
           ~extra:
             (List.filter_map
-               (fun path -> List.nth_opt path 0)
+               (fun ({ path; _ } : Analysis.policy) -> List.nth_opt path 0)
                selection.policies)
       with
       | Error diagnostic -> Error (Report.Source, diagnostic)

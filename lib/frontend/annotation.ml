@@ -1,7 +1,7 @@
 open Ocaml_tla_core
 
 type literal = Number of int | Text of string
-type role = Automatic | Action | Invariant | Init | Ignored
+type role = Automatic | Action | Property of Model.scope | Init | Ignored
 
 type domain = {
   parameter : string;
@@ -106,7 +106,7 @@ let binding attributes =
     require_empty attribute;
     match current.role with
     | Automatic -> { current with role }
-    | Action | Invariant | Init | Ignored ->
+    | Action | Property _ | Init | Ignored ->
         Reject.fail ~location:attribute.attr_loc "conflicting_attributes"
           (Printf.sprintf "[@%s] conflicts with an earlier role"
              attribute.attr_name.txt)
@@ -114,7 +114,8 @@ let binding attributes =
   let add current (attribute : Parsetree.attribute) =
     match attribute.attr_name.txt with
     | "tla.action" -> assign current Action attribute
-    | "tla.invariant" -> assign current Invariant attribute
+    | "tla.invariant" -> assign current (Property Every_state) attribute
+    | "tla.step" -> assign current (Property Every_step) attribute
     | "tla.init" -> assign current Init attribute
     | "tla.ignore" -> assign current Ignored attribute
     | "tla.domain" ->
@@ -129,17 +130,18 @@ let binding attributes =
         { current with domains = current.domains @ [ domain ] }
     | _ ->
         unsupported attribute
-          "tla.action, tla.invariant, tla.init, tla.ignore or tla.domain"
+          "tla.action, tla.invariant, tla.step, tla.init, tla.ignore or \
+           tla.domain"
   in
   let result =
     List.fold_left add { role = Automatic; domains = [] } (ours attributes)
   in
   match (result.role, result.domains) with
-  | (Invariant | Init | Ignored), { parameter; location; _ } :: _ ->
+  | (Property _ | Init | Ignored), { parameter; location; _ } :: _ ->
       Reject.fail ?location "conflicting_attributes"
         (Printf.sprintf "the domain of %s has no effect: this is not an action"
            parameter)
-  | (Automatic | Action | Invariant | Init | Ignored), _ -> result
+  | (Automatic | Action | Property _ | Init | Ignored), _ -> result
 
 let single expected attributes =
   match ours attributes with

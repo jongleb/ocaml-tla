@@ -6,11 +6,13 @@ type override = {
   values : Annotation.literal list;
 }
 
+type policy = { path : string list; scope : Model.scope }
+
 type request = {
   unit : Compiled_unit.t;
   store : Unit_store.t;
   module_path : string list;
-  policies : string list list;
+  policies : policy list;
   overrides : override list;
   locate_unit : string -> (string, string) result;
 }
@@ -33,7 +35,7 @@ type t = {
   state : Ty.t option;
   init : (string * Span.t) option;
   actions : action list;
-  invariants : Model.property list;
+  properties : Model.property list;
   excluded : exclusion list;
   dependencies : string list;
   opaque : string list;
@@ -376,26 +378,42 @@ let run request =
                (Printf.sprintf "--domain %s.%s matches no action of %s" action
                   parameter view.label)))
       request.overrides;
-    let property (state : State.t) (binding : Program.binding) used_at agrees =
+    let property (state : State.t) (scope : Model.scope)
+        (binding : Program.binding) used_at agrees =
       attempt (fun () ->
           let ({ arguments; result } : Type_lowering.arrows) =
             Type_lowering.arrows used_at
           in
-          (match (arguments, Type_lowering.lower [] result) with
-          | [ (Asttypes.Nolabel, argument) ], Ok Ty.Bool when agrees argument ->
-              ()
-          | _ ->
-              Reject.fail ~location:binding.definition.vb_loc
-                "invalid_invariant"
-                (Printf.sprintf "%s has type %s; an invariant is %s -> bool"
-                   binding.qualified
+          let code, count, expected =
+            match scope with
+            | Every_state ->
+                ("invalid_invariant", 1, Printf.sprintf "an invariant is %s")
+            | Every_step ->
+                ( "invalid_step",
+                  2,
+                  fun state ->
+                    Printf.sprintf "a property of steps is %s -> %s" state state
+                )
+          in
+          let given =
+            List.for_all
+              (fun ((label : Asttypes.arg_label), argument) ->
+                label = Nolabel && agrees argument)
+              arguments
+          in
+          (match Type_lowering.lower [] result with
+          | Ok Ty.Bool when given && List.length arguments = count -> ()
+          | Ok _ | Error _ ->
+              Reject.fail ~location:binding.definition.vb_loc code
+                (Printf.sprintf "%s has type %s; %s -> bool" binding.qualified
                    (Type_lowering.print used_at)
-                   (Ty.to_string state.ty)));
+                   (expected (Ty.to_string state.ty))));
           let func = Lowering.entry lowering binding used_at in
           let property : Model.property =
             {
               name = binding.qualified;
               func;
+              scope;
               span = Reject.span binding.definition.vb_loc;
             }
           in
@@ -405,18 +423,22 @@ let run request =
       List.filter_map
         (fun (binding : Program.binding) ->
           match (Annotation.binding binding.definition.vb_attributes).role with
-          | Invariant ->
-              property state binding (Type_lowering.of_binding binding)
+          | Property scope ->
+              property state scope binding (Type_lowering.of_binding binding)
                 (fun argument ->
                   Type_lowering.denotes ~state:state.ty argument = Same)
           | Automatic | Action | Init | Ignored -> None)
         bindings
     in
-    let policy (state : State.t) path =
+    let policy (state : State.t) { path; scope } =
       let name = String.concat "." path in
       let unknown reason =
-        Reject.fail "unknown_invariant"
-          (Printf.sprintf "--invariant %s: %s" name reason)
+        let code, option =
+          match scope with
+          | Every_state -> ("unknown_invariant", "--invariant")
+          | Every_step -> ("unknown_step", "--step")
+        in
+        Reject.fail code (Printf.sprintf "%s %s: %s" option name reason)
       in
       attempt (fun () ->
           let unit_name, inner =
@@ -448,7 +470,7 @@ let run request =
               List.assoc_opt value (Export.all view) )
           with
           | Binding binding, Some used_at ->
-              property state binding used_at (fun argument ->
+              property state scope binding used_at (fun argument ->
                   Type_lowering.compare_state ~state:state.ty
                     ~identity:state.identity argument
                   = Same)
@@ -503,18 +525,22 @@ let run request =
           value_binding =
             (fun self binding ->
               let span = Reject.span binding.vb_loc in
-              if
-                List.exists
-                  (fun (attribute : Parsetree.attribute) ->
-                    String.equal attribute.attr_name.txt "tla.invariant")
-                  binding.vb_attributes
-                && not (List.mem span spans)
-              then
+              let forgotten code what =
                 report
-                  (Diagnostic.warning ~span "invariant_not_checked"
-                     (Printf.sprintf
-                        "this invariant is outside %s and is not checked"
-                        view.label));
+                  (Diagnostic.warning ~span code
+                     (Printf.sprintf "this %s is outside %s and is not checked"
+                        what view.label))
+              in
+              if not (List.mem span spans) then
+                List.iter
+                  (fun (attribute : Parsetree.attribute) ->
+                    match attribute.attr_name.txt with
+                    | "tla.invariant" ->
+                        forgotten "invariant_not_checked" "invariant"
+                    | "tla.step" ->
+                        forgotten "step_not_checked" "property of steps"
+                    | _ -> ())
+                  binding.vb_attributes;
               Tast_iterator.default_iterator.value_binding self binding);
         }
       in
@@ -579,7 +605,7 @@ let run request =
       state = Option.map (fun (state : State.t) -> state.ty) state;
       init = init_info;
       actions = List.map fst actions;
-      invariants = properties;
+      properties;
       excluded = List.rev !excluded;
       dependencies =
         List.sort_uniq String.compare
@@ -623,14 +649,14 @@ let checkable analysis =
                "%s exports no action; an action takes t first and returns it"
                root);
         ]
-  | { invariants = []; assertions = []; root; _ } ->
+  | { properties = []; assertions = []; root; _ } ->
       Error
         [
           Diagnostic.error "no_properties"
             (Printf.sprintf
                "%s has nothing to check; mark a predicate with \
-                let[@tla.invariant], pass --invariant Unit.predicate or use \
-                assert in an action"
+                let[@tla.invariant] or let[@tla.step], pass --invariant or \
+                --step Unit.predicate, or use assert in an action"
                root);
         ]
   | { model = Some model; _ } -> Ok model

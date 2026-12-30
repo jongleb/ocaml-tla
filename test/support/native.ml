@@ -2,6 +2,7 @@ type 's subject = {
   init : 's;
   actions : (string * ('s -> 's)) list;
   properties : (string * ('s -> bool)) list;
+  steps : (string * ('s -> 's -> bool)) list;
   show : 's -> string;
 }
 
@@ -41,9 +42,21 @@ let explore subject =
     List.iter
       (fun (name, action) ->
         match action state with
-        | next ->
+        | next -> (
             edges := (subject.show state, name, subject.show next) :: !edges;
-            visit (depth + 1) next
+            visit (depth + 1) next;
+            if next <> state then
+              match
+                List.filter_map
+                  (fun (name, holds) ->
+                    if holds state next then None else Some name)
+                  subject.steps
+              with
+              | [] -> ()
+              | names ->
+                  let depth = depth + 1 in
+                  failures :=
+                    (depth, Broken_property { depth; names }) :: !failures)
         | exception Assert_failure _ ->
             let depth = depth + 1 in
             failures := (depth, Broken_assertion { depth }) :: !failures)

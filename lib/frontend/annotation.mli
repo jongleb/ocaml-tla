@@ -1,7 +1,13 @@
 (** The [tla.*] attributes of one declaration. *)
 
 type literal = Number of int | Text of string
-type role = Automatic | Action | Invariant | Init | Ignored
+
+type role =
+  | Automatic
+  | Action
+  | Property of Ocaml_tla_core.Model.scope
+  | Init
+  | Ignored
 
 type domain = {
   parameter : string;

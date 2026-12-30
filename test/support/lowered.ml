@@ -10,7 +10,11 @@ let load ~artifact ?policy module_name =
         unit = Compiled_unit.load artifact;
         store;
         module_path = Option.fold ~none:[] ~some:split module_name;
-        policies = List.map split (Option.to_list policy);
+        policies =
+          List.map
+            (fun path : Analysis.policy ->
+              { path = split path; scope = Every_state })
+            (Option.to_list policy);
         overrides = [];
         locate_unit = (fun name -> Ok name);
       }
@@ -44,9 +48,23 @@ let explore (model : Model.t) =
       init = run model.init [];
       actions = List.concat_map calls model.actions;
       properties =
-        List.map
+        List.filter_map
           (fun (p : Model.property) ->
-            (p.name, fun state -> run p.func [ state ] = Bool true))
+            match p.scope with
+            | Every_state ->
+                Some (p.name, fun state -> run p.func [ state ] = Bool true)
+            | Every_step -> None)
+          model.properties;
+      steps =
+        List.filter_map
+          (fun (p : Model.property) ->
+            match p.scope with
+            | Every_state -> None
+            | Every_step ->
+                Some
+                  ( p.name,
+                    fun before after -> run p.func [ before; after ] = Bool true
+                  ))
           model.properties;
       show = Value.to_ocaml;
     }

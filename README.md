@@ -6,7 +6,7 @@ transitions, and has [TLC](https://github.com/tlaplus/tlaplus) visit every
 reachable state. When a property fails you get a sequence of OCaml calls. You
 never write TLA+.
 
-A passing check means the listed properties hold in every state reachable
+A passing check means the listed properties hold in every state and step reachable
 through the listed actions and input values. It says nothing about other inputs,
 liveness, concurrency or code outside the model.
 
@@ -94,7 +94,17 @@ dune exec ocaml-tla -- check examples/bank.ml --invariant Bank_policy.non_negati
 | State | `type t`, or a type marked `type[@tla.state]` |
 | Start | `init`, or a value marked `let[@tla.init]` |
 | Actions | every exported `t -> ... -> t`, also when it returns the state in a tuple, an `option` or a `result`; `let[@tla.action]` insists on it, `let[@tla.ignore]` opts out |
-| Properties | `let[@tla.invariant]` predicates, `--invariant Unit.value`, and `assert` in reachable code |
+| Properties | `let[@tla.invariant]` predicates, `let[@tla.step]` predicates, `--invariant Unit.value`, `--step Unit.value`, and `assert` in reachable code |
+
+An invariant looks at one state. A property of steps looks at the states before and
+after a call, for rules that no single state can break:
+
+```ocaml
+let[@tla.step] stays_closed before after = before.phase = Open || after.phase = Closed
+```
+
+It is asked about every call that changes the state; a call that returns the same state,
+or fails, is not a step.
 
 An action may return `t * reply`, `t option`, `(t, error) result` or a mix of them. The
 model follows the state and drops the rest; `None` and `Error` leave the state as it
@@ -223,7 +233,7 @@ range ends the check as inconclusive. Deadlock is not reported.
 | Code | What to do |
 | --- | --- |
 | `missing_domain` | list the integers or strings with `[@@tla.domain]` or `--domain` |
-| `no_properties` | mark a predicate or pass `--invariant` |
+| `no_properties` | mark a predicate, or pass `--invariant` or `--step` |
 | `ambiguous_action` | the function returns the state but does not take it first: add a wrapper, or mark it `[@tla.ignore]` |
 | `export_not_checked` | for example `t -> t list` or `t -> t * t`: add a wrapper that returns just `t` |
 | `unsafe_initialization` | the module runs code at startup that cannot be shown harmless; move the pure part to its own module |

@@ -61,13 +61,19 @@ let () =
                   o.values)))
         ()
     in
-    let make file module_path includes policies overrides format :
+    let make file module_path includes invariants steps overrides format :
         Commands.selection =
       {
         file;
         module_path = Option.value ~default:[] module_path;
         includes;
-        policies;
+        policies =
+          List.map
+            (fun path : Analysis.policy -> { path; scope = Every_state })
+            invariants
+          @ List.map
+              (fun path : Analysis.policy -> { path; scope = Every_step })
+              steps;
         overrides;
         format;
       }
@@ -98,6 +104,12 @@ let () =
               ~doc:
                 "Also check this predicate, a function from the state to bool \
                  in any unit. Repeatable.")
+      $ Arg.(
+          value & opt_all dotted []
+          & info [ "step" ] ~docv:"UNIT.VALUE"
+              ~doc:
+                "Also check this predicate on every step, a function from the \
+                 states before and after to bool in any unit. Repeatable.")
       $ Arg.(
           value & opt_all override []
           & info [ "domain" ]
@@ -153,7 +165,7 @@ let () =
   let exits =
     [
       Cmd.Exit.info 0 ~doc:"no violation, or a successful inspect or emit.";
-      Cmd.Exit.info 1 ~doc:"an invariant or assertion fails.";
+      Cmd.Exit.info 1 ~doc:"a property or assertion fails.";
       Cmd.Exit.info 2 ~doc:"invalid usage, input, or an unsupported model.";
       Cmd.Exit.info 3 ~doc:"a tool is missing or its result cannot be trusted.";
       Cmd.Exit.info 4 ~doc:"inconclusive: timeout, resources or integer range.";
@@ -167,8 +179,8 @@ let () =
          $(b,init) or a value marked [@tla.init]. Every exported function \
          $(b,t -> ... -> t) is an action; its parameters take all their \
          values, and those containing an int need a domain. Properties are \
-         predicates marked [@tla.invariant], --invariant arguments and \
-         reachable assertions.";
+         predicates marked [@tla.invariant] or [@tla.step], --invariant and \
+         --step arguments and reachable assertions.";
     ]
   in
   let info name doc = Cmd.info name ~doc ~exits ~man in

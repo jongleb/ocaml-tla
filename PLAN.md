@@ -326,11 +326,11 @@ The three deliberately buggy checks above must return 1. Wallet returns 0. Set t
 
 ## 9. Release checklist and deferred scope
 
-- [ ] A new developer can build from documented opam dependencies and run the three examples. The CLI help describes all supported flags, selection rules, domains and exit statuses.
-- [ ] Full-unit inference, nested selection, a sidecar with `include`, and external policy selection all work with genuine typed artifacts. Both failing and passing Bank variants are reproducible.
-- [ ] Unsupported reachable constructs, missing properties and inconclusive runs never turn into a passing result. The report names the actual model, domains, checked properties and excluded operations.
-- [ ] T01–T14 pass, including live TLC and native reference comparisons. The CI job executes both test commands. Report which platforms actually ran.
-- [ ] README gives one minimal example, one realistic existing-module example, expected traces, remediation for common errors, limitations, TLC setup and language compatibility. No claims of arbitrary OCaml verification.
+- [x] A new developer can build from documented opam dependencies and run the three examples. The CLI help describes all supported flags, selection rules, domains and exit statuses.
+- [x] Full-unit inference, nested selection, a sidecar with `include`, and external policy selection all work with genuine typed artifacts. Both failing and passing Bank variants are reproducible.
+- [x] Unsupported reachable constructs, missing properties and inconclusive runs never turn into a passing result. The report names the actual model, domains, checked properties and excluded operations.
+- [x] T01–T14 pass, including live TLC and native reference comparisons. The CI job executes both test commands. Report which platforms actually ran.
+- [x] README gives one minimal example, one realistic existing-module example, expected traces, remediation for common errors, limitations, TLC setup and language compatibility. No claims of arbitrary OCaml verification.
 
 **After v0.1 only** — payload variants and options, finite lists and maps, more compiler adapters, richer action sequences, temporal properties, fairness, explicit scheduler models for Lwt, an optional native checker and proof tooling. Each needs separate semantics and tests. Do not implement a second TLC, a custom theorem prover, general heap analysis or automatic async interleaving during this release.
 

@@ -85,8 +85,12 @@ let print t =
       analysis.actions;
     List.iter
       (fun (p : Model.property) ->
-        line "invariant  %s  (%s)" p.name (Span.to_string p.span))
-      analysis.invariants;
+        line "%-9s  %s  (%s)"
+          (match p.scope with
+          | Every_state -> "invariant"
+          | Every_step -> "step")
+          p.name (Span.to_string p.span))
+      analysis.properties;
     List.iter
       (fun (site : Site.t) ->
         line "assertion  %s  (%s)" site.owner (Span.to_string site.span))

@@ -84,10 +84,13 @@ let ending ~exit_code messages =
   let violated =
     List.filter_map
       (fun message ->
-        let name format = scan message.body format Fun.id in
+        let name status format =
+          scan message.body format (fun name -> (status, name))
+        in
         match message.code with
-        | 2110 -> name "Invariant %s is violated."
-        | 2107 -> name "Invariant %s is violated by the initial state"
+        | 2110 -> name 12 "Invariant %s is violated."
+        | 2107 -> name 12 "Invariant %s is violated by the initial state"
+        | 2112 -> name 13 "Action property %s is violated."
         | _ -> None)
       messages
   in
@@ -114,6 +117,7 @@ let ending ~exit_code messages =
   | None, 0, [], Some ({ queued = 0; _ } as statistics)
     when finished && errors = [] && body 2193 messages <> None ->
       Completed statistics
-  | None, 12, [ name ], _ when finished && body 2193 messages = None ->
+  | None, _, [ (status, name) ], _
+    when exit_code = status && finished && body 2193 messages = None ->
       Violated (name, statistics)
   | None, _, _, _ -> Broken (describe ())

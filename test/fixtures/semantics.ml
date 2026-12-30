@@ -448,3 +448,26 @@ module Budget = struct
 
   let[@tla.invariant] rested s = s.tired < 3 || List.is_empty s.starts
 end
+
+module Ticket = struct
+  type phase = Open | Closed
+  type t = { phase : phase; notes : int }
+
+  let init = { phase = Open; notes = 0 }
+  let note s = if s.phase = Open && s.notes < 2 then { s with notes = s.notes + 1 } else s
+  let close s = { s with phase = Closed }
+  let restore s = if s.notes = 2 then { s with phase = Open } else s
+  let[@tla.step] keeps_notes before after = after.notes >= before.notes
+  let[@tla.step] stays_closed before after = before.phase = Open || after.phase = Closed
+end
+
+module Version = struct
+  type t = { number : int; dirty : bool }
+
+  let init = { number = 0; dirty = false }
+  let edit s = { s with dirty = true }
+  let save s = if s.dirty && s.number < 3 then { number = s.number + 1; dirty = false } else s
+  let next s = s.number + 1
+  let[@tla.step] moves before after = after.number = next before || (after.number = before.number && after.dirty)
+  let[@tla.invariant] small s = s.number <= 3
+end

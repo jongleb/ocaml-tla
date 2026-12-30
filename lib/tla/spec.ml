@@ -493,21 +493,29 @@ let of_model (model : Model.t) =
     | Absent -> body
   in
   let property_checks (property : Model.property) =
-    let result = call property.func [ Name state ] in
-    let holds = reserve ("Inv_" ^ property.name) in
+    let prefix, arguments, always =
+      match property.scope with
+      | Every_state -> ("Inv_", [ Name state ], guarded)
+      | Every_step ->
+          ( "Step_",
+            [ Name state; Name (state ^ "'") ],
+            fun action -> Always { action; unless_same = state } )
+    in
+    let result = call property.func arguments in
+    let holds = reserve (prefix ^ property.name) in
     match totality property.func with
     | Total ->
-        define ppf holds [] (guarded result);
+        define ppf holds [] (always result);
         [ (holds, Holds property) ]
     | Partial ->
         let r = reserve "r" in
         define ppf holds []
-          (guarded
+          (always
              (Let
                 ( [ (r, result) ],
                   If (succeeded (Name r), Item (Name r, 2), Truth true) )));
         let evaluates = reserve ("Def_" ^ property.name) in
-        define ppf evaluates [] (guarded (succeeded result));
+        define ppf evaluates [] (always (succeeded result));
         [ (holds, Holds property); (evaluates, Evaluates property) ]
   in
   let checks = List.concat_map property_checks model.properties in
@@ -558,7 +566,17 @@ let of_model (model : Model.t) =
   let cfg =
     String.concat ""
       ([ "INIT "; init; "\nNEXT "; next; "\n" ]
-      @ List.map (fun (name, _) -> "INVARIANT " ^ name ^ "\n") checks
+      @ List.map
+          (fun (name, check) ->
+            match check with
+            | Holds { scope = Every_step; _ }
+            | Evaluates { scope = Every_step; _ } ->
+                "PROPERTY " ^ name ^ "\n"
+            | Holds { scope = Every_state; _ }
+            | Evaluates { scope = Every_state; _ }
+            | No_fault ->
+                "INVARIANT " ^ name ^ "\n")
+          checks
       @ [ "CHECK_DEADLOCK FALSE\n" ])
   in
   let map =
@@ -654,18 +672,21 @@ let of_model (model : Model.t) =
           ] )
     in
     let check (operator, check) =
-      let of_property kind (p : Model.property) =
+      let of_property suffix (p : Model.property) =
+        let kind =
+          match p.scope with Every_state -> "invariant" | Every_step -> "step"
+        in
         `Assoc
           [
-            ("kind", text kind);
+            ("kind", text (kind ^ suffix));
             ("name", text p.name);
             ("source", Span.to_json p.span);
           ]
       in
       ( operator,
         match check with
-        | Holds p -> of_property "invariant" p
-        | Evaluates p -> of_property "invariant_evaluates" p
+        | Holds p -> of_property "" p
+        | Evaluates p -> of_property "_evaluates" p
         | No_fault -> `Assoc [ ("kind", text "no_fault") ] )
     in
     let site (site : Site.t) =

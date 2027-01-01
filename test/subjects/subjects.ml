@@ -955,6 +955,32 @@ let all =
             (fun s ->
               Printf.sprintf "{ items = %s }" (list string_of_int s.items));
         };
+    semantics "Arithmetic"
+      Semantics.Arithmetic.
+        {
+          init;
+          actions =
+            [
+              ("wider", wider);
+              ("other", other);
+              ("divide", divide);
+              ("named", named);
+              ("fixed", fixed);
+              ("multiply", multiply);
+              ("first", first);
+            ];
+          steps = [];
+          properties =
+            [
+              (property "Arithmetic.whole", whole);
+              (property "Arithmetic.small", small);
+            ];
+          show =
+            (fun s ->
+              Printf.sprintf
+                "{ a = %d; b = %d; quotient = %d; rest = %d; seen = %S }" s.a
+                s.b s.quotient s.rest s.seen);
+        };
     semantics "Options"
       Semantics.Options.
         {

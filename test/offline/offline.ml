@@ -362,8 +362,8 @@ let unsupported =
           let keep s = { n = twice s.n }")
       [ "print_int"; "call chain: M.keep -> M.twice -> M.log" ];
     rejects "T08 ignored code is still translated when called"
-      (around "let[@tla.ignore] slow s = { n = s.n * 2 }\nlet keep s = slow s")
-      [ "Stdlib.(*)"; "M.keep -> M.slow" ];
+      (around "let[@tla.ignore] slow s = { n = s.n lsl 1 }\nlet keep s = slow s")
+      [ "Stdlib.(lsl)"; "M.keep -> M.slow" ];
     accepts "local opens"
       (around
          "module K = struct let one = 1 end\n\
@@ -403,8 +403,8 @@ let unsupported =
       "let keep s = let (0 | 1) = s.n in s";
     case "partial match over guards" "[partial_match]"
       "let keep s = match s.n = 0 with b when b -> s";
-    case "unsupported code in a guard" "Stdlib.(*)"
-      "let keep s = match s.n with n when n * 2 = 0 -> s | _ -> s";
+    case "unsupported code in a guard" "Stdlib.(lsl)"
+      "let keep s = match s.n with n when n lsl 1 = 0 -> s | _ -> s";
     case "comparing floats" "compares values containing type float"
       "let keep s = if Some 1.5 = Some 2. then s else { n = s.n }";
     case "ordering floats" "compares values containing type float"

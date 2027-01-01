@@ -25,6 +25,9 @@ type comparison =
 
 type spelling = Trimmed | Lowercase | Uppercase | Capitalized | Uncapitalized
 
+(** Both round toward zero. The divisor is never zero. *)
+type division = Quotient | Remainder
+
 type t = { desc : desc; ty : Ty.t; span : Span.t }
 
 and desc =
@@ -53,6 +56,8 @@ and desc =
   | Field of t * string
   | Add of Site.t * t * t
   | Subtract of Site.t * t * t
+  | Multiply of Site.t * t * t
+  | Divide of division * t * t
   | Negate of t
   | Spell of spelling * t  (** The text written another way. *)
   | Compare of comparison * t * t

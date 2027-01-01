@@ -39,6 +39,9 @@ let of_model (model : Model.t) =
   let ranged = reserve "InRange" and merge = reserve "Merge" in
   let range_faults = reserve "RangeFaults" in
   let rank = reserve "Rank" and depth = reserve "depth" in
+  let fits = reserve "Fits" in
+  let quotient = reserve "Quotient" and remainder = reserve "Remainder" in
+  let helpers = ref [] in
   let ranked = ref [] and ordering = ref `Unused in
   let spellings = ref [] in
   let init = reserve "Init" and next = reserve "Next" in
@@ -375,6 +378,18 @@ let of_model (model : Model.t) =
               Pure (Member (List.hd values, record_field record name)))
       | Add (site, a, b) -> arithmetic "+" site a b
       | Subtract (site, a, b) -> arithmetic "-" site a b
+      | Multiply (site, a, b) ->
+          operands a b (fun a b ->
+              Checked
+                (If
+                   ( helper fits a b,
+                     Apply (ok, [ Infix ("*", a, b) ]),
+                     Apply (failed, [ Text site.tag ]) )))
+      | Divide (division, a, b) ->
+          let name =
+            match division with Quotient -> quotient | Remainder -> remainder
+          in
+          operands a b (fun a b -> Pure (helper name a b))
       | Negate operand ->
           siblings
             [ translate operand ]
@@ -447,6 +462,15 @@ let of_model (model : Model.t) =
         [ translate a; translate b ]
         (fun values ->
           body (Infix (operator, List.hd values, List.nth values 1)))
+    and operands a b body =
+      siblings
+        [ translate a; translate b ]
+        (fun values ->
+          named "a" (List.hd values) (fun a ->
+              named "b" (List.nth values 1) (body a)))
+    and helper name a b =
+      helpers := name :: !helpers;
+      Apply (name, [ a; b ])
     and arithmetic operator (site : Site.t) a b =
       infix operator a b (fun result ->
           named "n" result (fun n ->
@@ -691,6 +715,30 @@ let of_model (model : Model.t) =
     (conjunction
        (Infix (">=", v, Integer Safe_int.minimum))
        (Infix ("<=", v, Integer Safe_int.maximum)));
+  let zero = Integer 0 in
+  let opposite value = Prefix ("-", value) in
+  let size value = If (Infix (">=", value, zero), value, opposite value) in
+  List.iter
+    (fun (name, body) ->
+      if List.mem name !helpers then define ppf name [ "a"; "b" ] body)
+    [
+      ( fits,
+        If
+          ( Infix ("=", a, zero),
+            Truth true,
+            Infix
+              ("<=", size b, Infix ("\\div", Integer Safe_int.maximum, size a))
+          ) );
+      ( quotient,
+        let whole = Infix ("\\div", size a, size b) in
+        If
+          ( Infix ("=", Infix (">=", a, zero), Infix (">", b, zero)),
+            whole,
+            opposite whole ) );
+      ( remainder,
+        let rest = Infix ("%", size a, size b) in
+        If (Infix (">=", a, zero), rest, opposite rest) );
+    ];
   define ppf range_faults []
     (Set
        (List.filter_map

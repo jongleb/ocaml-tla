@@ -307,6 +307,34 @@ module Overflowing = struct
   let none s = { items = List.map (fun n -> assert (n > 5); n) (List.filter (fun n -> n > 5) s.items) }
 end
 
+module Arithmetic = struct
+  type t = { a : int; b : int; quotient : int; rest : int; seen : string }
+
+  let init = { a = -7; b = -3; quotient = 0; rest = 0; seen = "" }
+  let wider s = { init with a = (if s.a = 7 then -7 else succ s.a); b = s.b }
+  let other s = { init with a = s.a; b = (if s.b = 3 then -3 else Int.add s.b 1) }
+
+  let divide s =
+    match (s.a / s.b, s.a mod s.b) with
+    | quotient, rest -> { s with quotient; rest; seen = "divided" }
+    | exception Division_by_zero -> { s with seen = "zero" }
+
+  let named s =
+    try { s with quotient = Int.div (pred s.a) s.b; rest = Int.rem (Int.sub s.a 1) s.b; seen = "named" }
+    with Division_by_zero -> { s with seen = "named zero" }
+
+  let fixed s = { s with quotient = s.a * 1000 / -3; rest = -s.a mod 4; seen = "fixed" }
+  let multiply s = { s with quotient = s.a * s.b; rest = Int.mul (s.a * 142_857) (-1); seen = "multiplied" }
+
+  let first s =
+    try { s with quotient = (if s.a > 0 then failwith "first" else s.a) / 0 } with
+    | Failure seen -> { s with seen }
+    | Division_by_zero -> { s with seen = "second" }
+
+  let[@tla.invariant] whole s = s.seen <> "divided" || (s.b * s.quotient) + s.rest = s.a
+  let[@tla.invariant] small s = s.seen <> "multiplied" || s.quotient < 22
+end
+
 module Backoff = struct
   type plan = { attempt : int; after : float }
   type t = { plans : plan list; last : float option }

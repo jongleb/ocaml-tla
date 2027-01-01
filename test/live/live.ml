@@ -752,6 +752,55 @@ let () =
           };
         checked
           {
+            title = "a product out of range";
+            source =
+              "type t = { n : int }\n\
+               let init = { n = 10 }\n\
+               let square s = { n = s.n * s.n }\n\
+               let[@tla.invariant] high s = s.n > 0";
+            arguments = [];
+            code = 4;
+            says = [ "INCONCLUSIVE"; "integer range exceeded" ];
+          };
+        checked
+          {
+            title = "a product too large for TLC";
+            source =
+              "type t = { n : int }\n\
+               let init = { n = -1_000_000 }\n\
+               let square s = { n = s.n * s.n }\n\
+               let[@tla.invariant] low s = s.n < 0";
+            arguments = [];
+            code = 4;
+            says = [ "INCONCLUSIVE"; "integer range exceeded" ];
+          };
+        checked
+          {
+            title = "products at the edges of the range";
+            source =
+              "type t = { n : int }\n\
+               let init = { n = 1000 }\n\
+               let square s = if abs s.n = 1000 then { n = s.n * 1000 } else s\n\
+               let mirror s = if s.n = 1000 then { n = s.n * -1000 } else s\n\
+               let[@tla.invariant] inside s = abs s.n * 1 <= 1_000_000";
+            arguments = [];
+            code = 0;
+            says = [];
+          };
+        checked
+          {
+            title = "a division by zero";
+            source =
+              "type t = { n : int }\n\
+               let init = { n = 2 }\n\
+               let down s = { n = (10 / s.n) - 5 }\n\
+               let[@tla.invariant] low s = s.n < 3";
+            arguments = [];
+            code = 1;
+            says = [ "Division_by_zero" ];
+          };
+        checked
+          {
             title = "different exceptions in an open order";
             source =
               "type t = { n : int }\n\

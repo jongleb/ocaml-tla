@@ -250,6 +250,18 @@ and eval functions frame env (expr : Expr.t) : (Value.t, Fault.t) result =
           ill_typed "expected a record")
   | Add (site, a, b) -> arithmetic site Safe_int.add a b
   | Subtract (site, a, b) -> arithmetic site Safe_int.subtract a b
+  | Multiply (site, a, b) -> arithmetic site Safe_int.multiply a b
+  | Divide (division, a, b) ->
+      let divide =
+        match division with
+        | Quotient -> Safe_int.quotient
+        | Remainder -> Safe_int.remainder
+      in
+      integers a b (fun a b ->
+          Option.fold
+            ~none:(fun () -> ill_typed "a division by zero")
+            ~some:(fun n () -> Ok (Value.Int n))
+            (divide a b) ())
   | Negate operand -> (
       let* value = eval functions frame env operand in
       match value with

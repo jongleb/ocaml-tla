@@ -1534,6 +1534,19 @@ and standard t env location ty name arguments : Expr.t =
            make Ty.Exception
              (Construct { type_name = Ty.exception_name; name; arguments }) ))
   in
+  let divided division a b =
+    several [ a; b ] (function
+      | [ a; b ] -> (
+          let divide = build (Divide (division, a, b)) in
+          match b.desc with
+          | Constant (Int n) when n <> Safe_int.zero -> divide
+          | _ ->
+              branch
+                (equal b (integer 0))
+                (raising ty "Division_by_zero" [])
+                divide)
+      | _ -> unsupported "this call is not supported")
+  in
   let or_raise option ~otherwise:(name, messages) =
     on_option option
       ~none:(raising (content option) name (List.map text messages))
@@ -1543,10 +1556,16 @@ and standard t env location ty name arguments : Expr.t =
     or_raise (standard t env location (Ty.Option ty) total arguments) ~otherwise
   in
   match (name, arguments) with
-  | "+", [ a; b ] ->
+  | ("+" | "Int.add"), [ a; b ] ->
       both a b (fun a b -> build (Add (site t env Range location, a, b)))
-  | "-", [ a; b ] ->
+  | ("-" | "Int.sub"), [ a; b ] ->
       both a b (fun a b -> build (Subtract (site t env Range location, a, b)))
+  | ("succ" | "Int.succ"), [ a ] -> again "+" [ a; Lowered (integer 1) ]
+  | ("pred" | "Int.pred"), [ a ] -> again "-" [ a; Lowered (integer 1) ]
+  | ("*" | "Int.mul"), [ a; b ] ->
+      both a b (fun a b -> build (Multiply (site t env Range location, a, b)))
+  | ("/" | "Int.div"), [ a; b ] -> divided Quotient a b
+  | ("mod" | "Int.rem"), [ a; b ] -> divided Remainder a b
   | ("~-" | "Int.neg"), [ a ] -> build (Negate (value a))
   | ("not" | "Bool.not"), [ a ] -> build (Not (value a))
   | "&&", [ a; b ] -> both a b (fun a b -> build (And (a, b)))

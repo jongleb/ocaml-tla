@@ -224,9 +224,9 @@ and instances of parameterized types, polymorphic variants; `let`, local functio
 functions that take functions, `let*` and other binding operators, `if`, exhaustive `match`
 with nested patterns, `|`, `as` and `when`, recursive functions, record updates, direct
 calls between modules, labeled arguments, partial application where a function is passed or
-named with `let`; `+`, `-`, `abs`, `min`, `max`, comparisons, `=`, `<>`, `not`, `&&`, `||`,
-`assert`; exceptions with `raise`, `failwith`, `invalid_arg`, `try` and `match ... with
-exception`; and these standard functions:
+named with `let`; `+`, `-`, `*`, `/`, `mod`, `succ`, `pred`, `abs`, `min`, `max`,
+comparisons, `=`, `<>`, `not`, `&&`, `||`, `assert`; exceptions with `raise`, `failwith`,
+`invalid_arg`, `try` and `match ... with exception`; and these standard functions:
 
 - `List`: `append`, `assoc`, `assoc_opt`, `concat`, `concat_map`, `cons`, `drop`,
   `drop_while`, `exists`, `filter`, `filter_map`, `filteri`, `find`, `find_index`,
@@ -303,9 +303,9 @@ The state and the parameters of actions cannot hold an `exn`.
 Anything else that an action, `init` or a property reaches is refused, with its location and
 call chain. That includes mutation, functions as data, local exceptions, effects, recursive
 functions that take functions, optional arguments, characters, recursive polymorphic
-variants, types that contain themselves with other arguments, labeled tuples, other functors
-and multiplication. Such code is fine where the model does not reach it, as long as loading
-the module does not run it.
+variants, types that contain themselves with other arguments, labeled tuples, bit
+operations and other functors. Such code is fine where the model does not reach it, as long
+as loading the module does not run it.
 
 Recursion is followed for up to 1,000 calls inside each other. A deeper one, or one that
 never ends, ends the check as inconclusive. `[@tla.either]` cannot be used in a recursive

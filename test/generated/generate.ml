@@ -30,7 +30,16 @@ let model seed =
          ]
         @ scope.integers)
     else
-      match below 8 with
+      match below 11 with
+      | 8 -> Printf.sprintf "(%s * %s)" (again ()) (again ())
+      | (9 | 10) as shape ->
+          let divisor = fresh () in
+          Printf.sprintf "(let %s = %s in %s %s (if %s = 0 then %d else %s))"
+            divisor (again ()) (again ())
+            (if shape = 9 then "/" else "mod")
+            divisor
+            (1 + below 3)
+            divisor
       | 0 | 1 -> Printf.sprintf "(%s + %s)" (again ()) (again ())
       | 2 -> Printf.sprintf "(%s - %s)" (again ()) (again ())
       | 3 -> Printf.sprintf "(- %s)" (again ())

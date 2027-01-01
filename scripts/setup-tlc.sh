@@ -2,9 +2,9 @@
 # Downloads the pinned TLC into the cache that ocaml-tla reads.
 set -eu
 version=1.8.0
-# From the GitHub release metadata, 2026-12-28. The v1.8.0 assets are rebuilt
+# From the GitHub release metadata, 2027-01-01. The v1.8.0 assets are rebuilt
 # in place, so a later download can stop matching this digest.
-expected=${TLA2TOOLS_SHA256:-660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8}
+expected=${TLA2TOOLS_SHA256:-31fe0a81bb10c68f42b1a3fbfb9b3134122e866bfe6191869291b4d41a55191c}
 directory=${XDG_CACHE_HOME:-$HOME/.cache}/ocaml-tla/tla2tools-$version
 jar=$directory/tla2tools.jar
 

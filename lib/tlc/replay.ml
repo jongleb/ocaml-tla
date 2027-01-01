@@ -14,9 +14,14 @@ type call =
 
 type outcome = Reached of Value.t | Failed of Fault.t
 type step = { call : call; outcome : outcome }
+type continuation = Stops | Repeats of { from : int; call : call }
 
 type finding =
   | Property_violated of Model.property
+  | Never_fulfilled of {
+      property : Model.property;
+      continuation : continuation;
+    }
   | Evaluation_failed of Fault.t
 
 type witness = { finding : finding; steps : step list }
@@ -26,7 +31,10 @@ type observed =
   | Normal of Value.t
   | Faulted of { tag : string; last : Yojson.Safe.t }
 
-let run (spec : Spec.t) ~check json =
+(** Whether the trace ends or goes back to one of its states. *)
+type shape = Finite | Lasso of { back : int; label : Model.action option }
+
+let run (spec : Spec.t) ~checks json =
   let ( let* ) = Result.bind in
   let model = spec.model in
   let rec all visit = function
@@ -70,18 +78,28 @@ let run (spec : Spec.t) ~check json =
     | Some (`List (_ :: _ as states)) -> all Fun.id (List.mapi observed states)
     | _ -> Error "the TLC trace has no states"
   in
-  let* labels =
+  let* labels, shape =
+    let label action =
+      Option.bind (member "name" action) (function
+        | `String name -> List.assoc_opt name spec.actions
+        | _ -> None)
+    in
+    let labels =
+      List.map (function `List [ _; action; _ ] -> label action | _ -> None)
+    in
+    let count = List.length states in
     match member "action" counterexample with
-    | Some (`List actions) when List.length actions = List.length states - 1 ->
-        Ok
-          (List.map
-             (function
-               | `List [ _; action; _ ] -> (
-                   match member "name" action with
-                   | Some (`String name) -> List.assoc_opt name spec.actions
-                   | _ -> None)
-               | _ -> None)
-             actions)
+    | Some (`List actions) when List.length actions = count - 1 ->
+        Ok (labels actions, Finite)
+    | Some (`List actions) when List.length actions = count -> (
+        match List.rev actions with
+        | `List [ `List (`Int last :: _); action; `List (`Int back :: _) ]
+          :: earlier
+          when last = count && back >= 1 && back <= count ->
+            Ok
+              ( labels (List.rev earlier),
+                Lasso { back = back - 1; label = label action } )
+        | _ -> Error "the TLC trace does not say where it goes back to")
     | _ -> Error "the TLC trace has missing transitions"
   in
   let call id arguments = Eval.call model.functions id arguments in
@@ -203,31 +221,142 @@ let run (spec : Spec.t) ~check json =
   in
   let evaluate (property : Model.property) =
     match (property.scope, reached) with
-    | Every_state, state :: _ -> Ok (call property.func [ state ])
+    | (Every_state | Eventually | Leads_to), state :: _ ->
+        Ok (call property.func [ state ])
     | Every_step, after :: before :: _ ->
         Ok (call property.func [ before; after ])
-    | Every_state, [] | Every_step, ([] | [ _ ]) ->
+    | (Every_state | Eventually | Leads_to), [] | Every_step, ([] | [ _ ]) ->
         Error ("the TLC trace is too short for " ^ property.name)
   in
   let last = (List.nth steps (List.length steps - 1)).outcome in
+  let unfulfilled back label (properties : Model.property * Model.property list)
+      =
+    let path = List.rev reached in
+    let cycle = List.filteri (fun index _ -> index >= back) path in
+    let first = List.hd cycle and final = List.hd reached in
+    let rec moves = function
+      | before :: (after :: _ as rest) -> (before, after) :: moves rest
+      | [ _ ] when List.compare_length_with cycle 1 > 0 -> [ (final, first) ]
+      | [ _ ] | [] -> []
+    in
+    let moves = moves cycle in
+    let* () =
+      let results (action : Model.action) before =
+        List.map
+          (fun input -> call action.func (before :: Model.values input))
+          (Model.inputs model action)
+      in
+      let neglected (action : Model.action) =
+        let taken =
+          List.exists
+            (fun (before, after) ->
+              before <> after && List.mem (Ok after) (results action before))
+            moves
+        in
+        let able state =
+          List.exists (fun result -> result <> Ok state) (results action state)
+        in
+        match action.fairness with
+        | None -> false
+        | Some Weak -> (not taken) && List.for_all able cycle
+        | Some Strong -> (not taken) && List.exists able cycle
+      in
+      Option.fold ~none:(Ok ())
+        ~some:(fun (action : Model.action) ->
+          Error ("the TLC trace is not fair to " ^ action.name))
+        (List.find_opt neglected model.actions)
+    in
+    let* continuation =
+      match moves with
+      | [] -> Ok Stops
+      | _ :: _ ->
+          let* { call; _ } =
+            transition (List.length path) final (Normal first) label
+          in
+          Ok (Repeats { from = back; call })
+    in
+    let fails (property : Model.property) =
+      let answers state = call property.func [ state ] in
+      match property.scope with
+      | Every_state | Every_step -> false
+      | Eventually ->
+          List.for_all (fun state -> answers state = Ok (Bool false)) path
+      | Leads_to ->
+          let unmet state =
+            match answers state with
+            | Ok (Tuple [ _; Bool false ]) -> true
+            | Ok _ | Error _ -> false
+          in
+          let caused state =
+            match answers state with
+            | Ok (Tuple [ Bool true; _ ]) -> true
+            | Ok _ | Error _ -> false
+          in
+          let rec pending = function
+            | [] -> false
+            | state :: rest ->
+                (caused state && List.for_all unmet (state :: rest))
+                || pending rest
+          in
+          List.for_all unmet cycle && pending path
+    in
+    let first, others = properties in
+    Option.to_result
+      ~none:
+        ("replay finds that "
+        ^ String.concat " and "
+            (List.map (fun (p : Model.property) -> p.name) (first :: others))
+        ^ " holds")
+      (Option.map
+         (fun property -> Never_fulfilled { property; continuation })
+         (List.find_opt fails (first :: others)))
+  in
+  let* blamed =
+    let first, others = checks in
+    let meaning check =
+      Option.to_result
+        ~none:("TLC reported an unknown property " ^ check)
+        (List.assoc_opt check spec.checks)
+    in
+    let* first = meaning first in
+    let* others = all meaning others in
+    Ok (first, others)
+  in
   let* finding =
-    match (List.assoc_opt check spec.checks, last) with
-    | None, _ -> Error ("TLC reported an unknown property " ^ check)
-    | Some (Holds property), Reached _ -> (
+    match (blamed, last, shape) with
+    | ( (Holds ({ scope = Eventually | Leads_to; _ } as property), others),
+        Reached _,
+        Lasso { back; label } ) ->
+        let* others =
+          all
+            (function
+              | Spec.Holds ({ scope = Eventually | Leads_to; _ } as property) ->
+                  Ok property
+              | Holds _ | Evaluates _ | No_fault ->
+                  Error "TLC blames different kinds of properties at once")
+            others
+        in
+        unfulfilled back label (property, others)
+    | (Holds { scope = Eventually | Leads_to; name; _ }, _), _, _ ->
+        Error ("the TLC trace for " ^ name ^ " does not go on forever")
+    | _, _, Lasso _ | (_, _ :: _), _, _ ->
+        Error "the TLC trace does not fit the property it breaks"
+    | (Holds property, []), Reached _, Finite -> (
         let* result = evaluate property in
         match result with
         | Ok (Bool false) -> Ok (Property_violated property)
         | Ok _ | Error _ ->
             Error ("replay finds that " ^ property.name ^ " holds"))
-    | Some (Evaluates property), Reached _ -> (
+    | (Evaluates property, []), Reached _, Finite -> (
         let* result = evaluate property in
         match result with
         | Error fault -> Ok (Evaluation_failed fault)
         | Ok _ ->
             Error ("replay evaluates " ^ property.name ^ " without failure"))
-    | Some No_fault, Failed fault -> Ok (Evaluation_failed fault)
-    | Some No_fault, Reached _ -> Error "TLC reported a fault that replay lacks"
-    | Some (Holds _ | Evaluates _), Failed _ ->
+    | (No_fault, []), Failed fault, Finite -> Ok (Evaluation_failed fault)
+    | (No_fault, []), Reached _, Finite ->
+        Error "TLC reported a fault that replay lacks"
+    | ((Holds _ | Evaluates _), []), Failed _, Finite ->
         Error "TLC blames a property for a failed call"
   in
   Ok { finding; steps }

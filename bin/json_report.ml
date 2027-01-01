@@ -37,6 +37,12 @@ let print t =
                            | Missing _ -> `Null );
                        ])
                    action.parameters) );
+            ( "fairness",
+              optional
+                (fun (strength : Model.fairness) ->
+                  `String
+                    (match strength with Weak -> "weak" | Strong -> "strong"))
+                action.fairness );
             source action.action_span;
           ]
       in
@@ -68,6 +74,8 @@ let print t =
           ("actions", `List (List.map action a.actions));
           ("invariants", properties Every_state);
           ("steps", properties Every_step);
+          ("eventually", properties Eventually);
+          ("leads_to", properties Leads_to);
           ( "assertions",
             `List
               (List.map
@@ -107,10 +115,8 @@ let print t =
           @ details)
       in
       match witness.finding with
-      | Property_violated ({ scope = Every_state; _ } as p) ->
-          failure "invariant" p.name p.span
-      | Property_violated ({ scope = Every_step; _ } as p) ->
-          failure "step" p.name p.span
+      | Property_violated p | Never_fulfilled { property = p; _ } ->
+          failure (Model.scope_name p.scope) p.name p.span
       | Evaluation_failed
           (Raised { site = { kind = Assertion; owner; span; _ }; _ }) ->
           failure "assertion" owner span
@@ -182,6 +188,21 @@ let print t =
           ("source", optional Span.to_json span);
         ]
     in
+    let loop (witness : Replay.witness) =
+      let back from call =
+        `Assoc
+          [
+            ("from", `Int from);
+            ("call", optional (fun c -> `String (call_text c)) call);
+          ]
+      in
+      match witness.finding with
+      | Never_fulfilled { continuation = Stops; _ } ->
+          back (List.length witness.steps - 1) None
+      | Never_fulfilled { continuation = Repeats { from; call }; _ } ->
+          back from (Some call)
+      | Property_violated _ | Evaluation_failed _ -> `Null
+    in
     `Assoc
       [
         ("schema_version", `Int 1);
@@ -206,6 +227,7 @@ let print t =
             (Option.fold ~none:[]
                ~some:(fun (w : Replay.witness) -> List.mapi step w.steps)
                t.witness) );
+        ("loop", optional loop t.witness);
       ]
   in
   print_endline (Yojson.Safe.pretty_to_string json)

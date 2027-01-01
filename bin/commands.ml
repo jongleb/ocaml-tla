@@ -11,6 +11,7 @@ type selection = {
   includes : string list;
   policies : Analysis.policy list;
   overrides : Analysis.override list;
+  assumed_fair : Analysis.assumed_fair list;
   format : format;
 }
 (** The options shared by every command. *)
@@ -32,6 +33,7 @@ let analyse selection =
       module_path = selection.module_path;
       policies = selection.policies;
       overrides = selection.overrides;
+      assumed_fair = selection.assumed_fair;
       locate_unit;
     }
   in
@@ -227,7 +229,9 @@ let check selection backend =
           in
           match verdict with
           | Completed -> report ~run Ok []
-          | Found ({ finding = Property_violated _; _ } as witness)
+          | Found
+              ({ finding = Property_violated _ | Never_fulfilled _; _ } as
+               witness)
           | Found ({ finding = Evaluation_failed (Raised _); _ } as witness) ->
               report ~run ~witness Violation []
           | Found ({ finding = Evaluation_failed _; _ } as witness) ->

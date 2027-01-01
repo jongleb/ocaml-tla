@@ -158,7 +158,7 @@ ocaml-tla check path/to/bank_tla.cmt -I path/to/artifacts --module Model
 
 Successful `inspect` and `emit` exit 0 with status `inspected` and `emitted` respectively. A completed check means safety within the printed model and domains. It does not establish general correctness, liveness or equivalence to every execution of a service.
 
-JSON v1 should always carry `schema_version`, `status`, `model`, `assumptions`, `diagnostics`, `stats`, `property` and `trace`. Use null where genuinely unavailable and empty arrays for no diagnostics or steps. Each step contains index, OCaml call, typed argument values, decoded state and source location. Index 0 is init. Use project-relative paths and document line/column conventions. Test the schema, including errors and nulls. Do not leak temp paths into golden tests.
+JSON v1 should always carry `schema_version`, `status`, `model`, `assumptions`, `diagnostics`, `stats`, `property`, `trace` and `loop`. Use null where genuinely unavailable and empty arrays for no diagnostics or steps. Each step contains index, OCaml call, typed argument values, decoded state and source location. Index 0 is init. Use project-relative paths and document line/column conventions. Test the schema, including errors and nulls. Do not leak temp paths into golden tests.
 
 ## 4. Discovery rules and attributes
 
@@ -332,7 +332,7 @@ The three deliberately buggy checks above must return 1. Wallet returns 0. Set t
 - [x] T01–T14 pass, including live TLC and native reference comparisons. The CI job executes both test commands. Report which platforms actually ran.
 - [x] README gives one minimal example, one realistic existing-module example, expected traces, remediation for common errors, limitations, TLC setup and language compatibility. No claims of arbitrary OCaml verification.
 
-**After v0.1 only** — payload variants and options, finite lists and maps, more compiler adapters, richer action sequences, temporal properties, fairness, explicit scheduler models for Lwt, an optional native checker and proof tooling. Each needs separate semantics and tests. Do not implement a second TLC, a custom theorem prover, general heap analysis or automatic async interleaving during this release.
+**After v0.1 only** — payload variants and options, finite lists and maps, more compiler adapters, richer action sequences, explicit scheduler models for Lwt, an optional native checker and proof tooling. Each needs separate semantics and tests. Do not implement a second TLC, a custom theorem prover, general heap analysis or automatic async interleaving during this release.
 
 ## 10. Handoff protocol
 

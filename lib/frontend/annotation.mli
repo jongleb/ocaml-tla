@@ -15,7 +15,17 @@ type domain = {
   location : Location.t option;  (** [None] for the command line. *)
 }
 
-type binding = { role : role; domains : domain list }
+type fairness = {
+  strength : Ocaml_tla_core.Model.fairness;
+  marked_at : Location.t;
+}
+
+type binding = {
+  role : role;
+  domains : domain list;
+  fairness : fairness option;
+}
+
 type mark = Marked | Unmarked
 
 type opaque = { type_name : string; declared_at : Location.t }

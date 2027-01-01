@@ -1,3 +1,5 @@
+open Ocaml_tla_core
+
 type t =
   | Name of string
   | Integer of int
@@ -18,7 +20,8 @@ type t =
   | Set of t list
   | Function of { index : string; domain : t; body : t }
   | Exists of (string * t) list * t
-  | Always of { action : t; unless_same : string }
+  | Always of { action : t; unless_same : t }
+  | Fair of { strength : Model.fairness; action : t; unless_same : t }
 
 let rec print ppf expression =
   let open Format in
@@ -68,4 +71,8 @@ let rec print ppf expression =
       let bound ppf (name, set) = fprintf ppf "%s \\in %a" name print set in
       fprintf ppf "@[<hov 2>(\\E %a :@ %a)@]" (commas bound) bounds print body
   | Always { action; unless_same } ->
-      fprintf ppf "@[<hov 2>[][%a]_%s@]" print action unless_same
+      fprintf ppf "@[<hov 2>[][%a]_%a@]" print action print unless_same
+  | Fair { strength; action; unless_same } ->
+      fprintf ppf "@[<hov 2>%s_%a(%a)@]"
+        (match strength with Weak -> "WF" | Strong -> "SF")
+        print unless_same print action

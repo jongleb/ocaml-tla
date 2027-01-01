@@ -19,15 +19,17 @@ type func = {
 let deepest = 1000
 
 type parameter = { name : string; ty : Ty.t; domain : Value.t list }
+type fairness = Weak | Strong
 
 type action = {
   name : string;
   func : string;
   parameters : parameter list;
+  fairness : fairness option;
   span : Span.t;
 }
 
-type scope = Every_state | Every_step
+type scope = Every_state | Every_step | Eventually | Leads_to
 type property = { name : string; func : string; scope : scope; span : Span.t }
 
 type t = {
@@ -40,6 +42,20 @@ type t = {
   functions : func list;
   sites : Site.t list;
 }
+
+let scope_name = function
+  | Every_state -> "invariant"
+  | Every_step -> "step"
+  | Eventually -> "eventually"
+  | Leads_to -> "leads_to"
+
+let temporal properties =
+  List.filter
+    (fun (property : property) ->
+      match property.scope with
+      | Every_state | Every_step -> false
+      | Eventually | Leads_to -> true)
+    properties
 
 type input = { arguments : Value.t list; decisions : bool list }
 

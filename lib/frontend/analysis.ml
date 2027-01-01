@@ -7,6 +7,7 @@ type override = {
 }
 
 type policy = { path : string list; scope : Model.scope }
+type assumed_fair = { action : string; strength : Model.fairness }
 
 type request = {
   unit : Compiled_unit.t;
@@ -14,6 +15,7 @@ type request = {
   module_path : string list;
   policies : policy list;
   overrides : override list;
+  assumed_fair : assumed_fair list;
   locate_unit : string -> (string, string) result;
 }
 
@@ -23,6 +25,7 @@ type parameter = { name : string; type_name : string; domain : domain }
 type action = {
   action_name : string;
   parameters : parameter list;
+  fairness : Model.fairness option;
   action_span : Span.t;
 }
 
@@ -93,12 +96,25 @@ let run request =
     let build_action name (binding : Program.binding) used_at
         (arrows : Type_lowering.arrows) successor =
       let location = binding.definition.vb_loc in
-      let annotated =
-        (Annotation.binding binding.definition.vb_attributes).domains
+      let { Annotation.domains = annotated; fairness; _ } =
+        Annotation.binding binding.definition.vb_attributes
+      in
+      let fairness =
+        let strengths =
+          List.map
+            (fun ({ strength; _ } : Annotation.fairness) -> strength)
+            (Option.to_list fairness)
+          @ List.filter_map
+              (fun ({ action; strength } : assumed_fair) ->
+                if String.equal action name then Some strength else None)
+              request.assumed_fair
+        in
+        List.find_opt (( = ) Model.Strong) strengths
+        |> Option.fold ~none:(List.nth_opt strengths 0) ~some:Option.some
       in
       let requested =
         List.filter_map
-          (fun { action; parameter; values } ->
+          (fun ({ action; parameter; values } : override) ->
             if String.equal action name then (
               let subject = Printf.sprintf "%s.%s" name parameter in
               used_overrides := (action, parameter) :: !used_overrides;
@@ -263,6 +279,7 @@ let run request =
         {
           action_name = name;
           parameters = List.map snd parameters;
+          fairness;
           action_span = Reject.span location;
         }
       in
@@ -294,22 +311,22 @@ let run request =
             func)
       in
       let action func : Model.action =
-        { name; func; parameters = complete; span = info.action_span }
+        { name; func; parameters = complete; fairness; span = info.action_span }
       in
       (info, Option.map action func)
     in
     let export state (name, used_at) =
       attempt (fun () ->
           let target = Program.exported_value view name in
-          let role, domains, location =
+          let role, domains, fairness, location =
             match target with
             | Binding binding ->
-                let { Annotation.role; domains } =
+                let { Annotation.role; domains; fairness } =
                   Annotation.binding binding.definition.vb_attributes
                 in
-                (role, domains, Some binding.definition.vb_loc)
+                (role, domains, fairness, Some binding.definition.vb_loc)
             | Standard _ | Foreign _ | Unresolved _ ->
-                (Annotation.Automatic, [], None)
+                (Annotation.Automatic, [], None, None)
           in
           let role =
             match (target, init) with
@@ -344,6 +361,13 @@ let run request =
                         (%s)"
                        parameter name reason))
                 domains;
+              Option.iter
+                (fun ({ marked_at; _ } : Annotation.fairness) ->
+                  Reject.fail ~location:marked_at "invalid_fairness"
+                    (Printf.sprintf
+                       "fairness has no effect: %s is not an action (%s)" name
+                       reason))
+                fairness;
               (match excluded with
               | Overlooked _ ->
                   report
@@ -363,11 +387,12 @@ let run request =
     in
     List.iter
       (fun (binding : Program.binding) ->
-        let { Annotation.role; domains } =
+        let { Annotation.role; domains; fairness } =
           Annotation.binding binding.definition.vb_attributes
         in
         let hidden = not (List.mem_assoc (short_name binding) exports) in
-        if hidden && (role = Action || domains <> []) then
+        if hidden && (role = Action || domains <> [] || Option.is_some fairness)
+        then
           report
             (Diagnostic.error
                ~span:(Reject.span binding.definition.vb_loc)
@@ -376,29 +401,62 @@ let run request =
               ^ " is annotated as an action but not exported")))
       bindings;
     List.iter
-      (fun { action; parameter; _ } ->
+      (fun ({ action; parameter; _ } : override) ->
         if not (List.mem (action, parameter) !used_overrides) then
           report
             (Diagnostic.error "unused_domain"
                (Printf.sprintf "--domain %s.%s matches no action of %s" action
                   parameter view.label)))
       request.overrides;
+    List.iter
+      (fun { action; strength } ->
+        if
+          not
+            (List.exists
+               (fun ((info : action), _) ->
+                 String.equal info.action_name action)
+               actions)
+        then
+          report
+            (Diagnostic.error "unused_fairness"
+               (Printf.sprintf "%s %s matches no action of %s"
+                  (match strength with
+                  | Weak -> "--fair"
+                  | Strong -> "--strongly-fair")
+                  action view.label)))
+      request.assumed_fair;
     let property (state : State.t) (scope : Model.scope)
         (binding : Program.binding) used_at agrees =
       attempt (fun () ->
           let ({ arguments; result } : Type_lowering.arrows) =
             Type_lowering.arrows used_at
           in
-          let code, count, expected =
+          let code, count, answer, expected =
             match scope with
             | Every_state ->
-                ("invalid_invariant", 1, Printf.sprintf "an invariant is %s")
+                ( "invalid_invariant",
+                  1,
+                  Ty.Bool,
+                  Printf.sprintf "an invariant is %s -> bool" )
             | Every_step ->
                 ( "invalid_step",
                   2,
+                  Ty.Bool,
                   fun state ->
-                    Printf.sprintf "a property of steps is %s -> %s" state state
-                )
+                    Printf.sprintf "a property of steps is %s -> %s -> bool"
+                      state state )
+            | Eventually ->
+                ( "invalid_eventually",
+                  1,
+                  Ty.Bool,
+                  Printf.sprintf "what eventually holds is %s -> bool" )
+            | Leads_to ->
+                ( "invalid_leads_to",
+                  1,
+                  Ty.Tuple [ Bool; Bool ],
+                  Printf.sprintf
+                    "what leads to what is %s -> bool * bool, the cause and \
+                     the effect" )
           in
           let given =
             List.for_all
@@ -407,10 +465,12 @@ let run request =
               arguments
           in
           (match Type_lowering.lower [] result with
-          | Ok Ty.Bool when given && List.length arguments = count -> ()
+          | Ok found
+            when found = answer && given && List.length arguments = count ->
+              ()
           | Ok _ | Error _ ->
               Reject.fail ~location:binding.definition.vb_loc code
-                (Printf.sprintf "%s has type %s; %s -> bool" binding.qualified
+                (Printf.sprintf "%s has type %s; %s" binding.qualified
                    (Type_lowering.print used_at)
                    (expected (Ty.to_string state.ty))));
           let func = Lowering.entry lowering binding used_at in
@@ -442,6 +502,8 @@ let run request =
           match scope with
           | Every_state -> ("unknown_invariant", "--invariant")
           | Every_step -> ("unknown_step", "--step")
+          | Eventually -> ("unknown_eventually", "--eventually")
+          | Leads_to -> ("unknown_leads_to", "--leads-to")
         in
         Reject.fail code (Printf.sprintf "%s %s: %s" option name reason)
       in
@@ -501,6 +563,17 @@ let run request =
              else kept @ [ property ])
            []
     in
+    if Model.temporal properties = [] then
+      List.iter
+        (fun ((action : action), _) ->
+          if Option.is_some action.fairness then
+            report
+              (Diagnostic.warning ~span:action.action_span "unused_fairness"
+                 (Printf.sprintf
+                    "%s is fair, but only temporal properties depend on that \
+                     and there are none"
+                    action.action_name)))
+        actions;
     let trusted = ref [] in
     let rec check_units checked =
       let pending =
@@ -559,6 +632,8 @@ let run request =
                         forgotten "invariant_not_checked" "invariant"
                     | "tla.step" ->
                         forgotten "step_not_checked" "property of steps"
+                    | "tla.eventually" | "tla.leads_to" ->
+                        forgotten "temporal_not_checked" "temporal property"
                     | _ -> ())
                   binding.vb_attributes;
               Tast_iterator.default_iterator.value_binding self binding);
@@ -676,8 +751,9 @@ let checkable analysis =
           Diagnostic.error "no_properties"
             (Printf.sprintf
                "%s has nothing to check; mark a predicate with \
-                let[@tla.invariant] or let[@tla.step], pass --invariant or \
-                --step Unit.predicate, or use assert in an action"
+                let[@tla.invariant], let[@tla.step], let[@tla.eventually] or \
+                let[@tla.leads_to], pass --invariant, --step, --eventually or \
+                --leads-to Unit.predicate, or use assert in an action"
                root);
         ]
   | { model = Some model; _ } -> Ok model

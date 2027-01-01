@@ -58,6 +58,38 @@ let assumptions t =
                 ];
             }
     in
+    let temporal = Model.temporal analysis.properties in
+    let fairness (action : Analysis.action) =
+      let assumed (strength : Model.fairness) =
+        let strength, description =
+          match strength with
+          | Weak ->
+              ( "weak",
+                Printf.sprintf
+                  "%s is called at some point, unless it stops being able to \
+                   change the state"
+                  action.action_name )
+          | Strong ->
+              ( "strong",
+                Printf.sprintf
+                  "%s is called at some point, if again and again it is able \
+                   to change the state"
+                  action.action_name )
+        in
+        {
+          kind = "fairness";
+          description;
+          details =
+            [
+              ("action", `String action.action_name);
+              ("strength", `String strength);
+            ];
+        }
+      in
+      match temporal with
+      | [] -> None
+      | _ :: _ -> Option.map assumed action.fairness
+    in
     List.map
       (fun name ->
         {
@@ -120,8 +152,14 @@ let assumptions t =
         {
           kind = "scope";
           description =
-            "safety of sequential calls to the listed actions, starting from \
-             init";
+            (match temporal with
+            | [] ->
+                "safety of sequential calls to the listed actions, starting \
+                 from init"
+            | _ :: _ ->
+                "runs of sequential calls to the listed actions, starting from \
+                 init; they may stop at any point unless a fair action can \
+                 still change the state");
           details = [];
         };
         (match t.input with
@@ -139,6 +177,7 @@ let assumptions t =
               details = [];
             });
       ]
+    @ List.filter_map fairness analysis.actions
     @ List.concat_map
         (fun (action : Analysis.action) ->
           List.filter_map (domain action) action.parameters)

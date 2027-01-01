@@ -9,7 +9,14 @@ type domain = {
   location : Location.t option;
 }
 
-type binding = { role : role; domains : domain list }
+type fairness = { strength : Model.fairness; marked_at : Location.t }
+
+type binding = {
+  role : role;
+  domains : domain list;
+  fairness : fairness option;
+}
+
 type mark = Marked | Unmarked
 type opaque = { type_name : string; declared_at : Location.t }
 type startup = Proven | Trusted
@@ -112,11 +119,26 @@ let binding attributes =
           (Printf.sprintf "[@%s] conflicts with an earlier role"
              attribute.attr_name.txt)
   in
+  let assume current strength (attribute : Parsetree.attribute) =
+    require_empty attribute;
+    if Option.is_some current.fairness then
+      Reject.fail ~location:attribute.attr_loc "conflicting_attributes"
+        (Printf.sprintf "[@%s] conflicts with an earlier fairness"
+           attribute.attr_name.txt);
+    {
+      current with
+      fairness = Some { strength; marked_at = attribute.attr_loc };
+    }
+  in
   let add current (attribute : Parsetree.attribute) =
     match attribute.attr_name.txt with
     | "tla.action" -> assign current Action attribute
     | "tla.invariant" -> assign current (Property Every_state) attribute
     | "tla.step" -> assign current (Property Every_step) attribute
+    | "tla.eventually" -> assign current (Property Eventually) attribute
+    | "tla.leads_to" -> assign current (Property Leads_to) attribute
+    | "tla.fair" -> assume current Model.Weak attribute
+    | "tla.strongly_fair" -> assume current Model.Strong attribute
     | "tla.init" -> assign current Init attribute
     | "tla.ignore" -> assign current Ignored attribute
     | "tla.domain" ->
@@ -131,18 +153,23 @@ let binding attributes =
         { current with domains = current.domains @ [ domain ] }
     | _ ->
         unsupported attribute
-          "tla.action, tla.invariant, tla.step, tla.init, tla.ignore or \
-           tla.domain"
+          "tla.action, tla.invariant, tla.step, tla.eventually, tla.leads_to, \
+           tla.fair, tla.strongly_fair, tla.init, tla.ignore or tla.domain"
   in
   let result =
-    List.fold_left add { role = Automatic; domains = [] } (ours attributes)
+    List.fold_left add
+      { role = Automatic; domains = []; fairness = None }
+      (ours attributes)
   in
-  match (result.role, result.domains) with
-  | (Property _ | Init | Ignored), { parameter; location; _ } :: _ ->
+  match (result.role, result.domains, result.fairness) with
+  | (Property _ | Init | Ignored), { parameter; location; _ } :: _, _ ->
       Reject.fail ?location "conflicting_attributes"
         (Printf.sprintf "the domain of %s has no effect: this is not an action"
            parameter)
-  | (Automatic | Action | Property _ | Init | Ignored), _ -> result
+  | (Property _ | Init | Ignored), [], Some { marked_at; _ } ->
+      Reject.fail ~location:marked_at "conflicting_attributes"
+        "fairness has no effect: this is not an action"
+  | (Automatic | Action | Property _ | Init | Ignored), _, _ -> result
 
 let single expected attributes =
   match ours attributes with

@@ -61,22 +61,34 @@ let () =
                   o.values)))
         ()
     in
-    let make file module_path includes invariants steps overrides format :
+    let make file module_path includes policies overrides assumed_fair format :
         Commands.selection =
       {
         file;
         module_path = Option.value ~default:[] module_path;
         includes;
-        policies =
-          List.map
-            (fun path : Analysis.policy -> { path; scope = Every_state })
-            invariants
-          @ List.map
-              (fun path : Analysis.policy -> { path; scope = Every_step })
-              steps;
+        policies = List.concat policies;
         overrides;
+        assumed_fair = List.concat assumed_fair;
         format;
       }
+    in
+    let policy scope name doc =
+      Term.(
+        const (List.map (fun path : Analysis.policy -> { path; scope }))
+        $ Arg.(
+            value & opt_all dotted [] & info [ name ] ~docv:"UNIT.VALUE" ~doc))
+    in
+    let fair strength name doc =
+      Term.(
+        const
+          (List.map (fun action : Analysis.assumed_fair -> { action; strength }))
+        $ Arg.(value & opt_all string [] & info [ name ] ~docv:"ACTION" ~doc))
+    in
+    let all terms =
+      List.fold_right
+        (fun term rest -> Term.(const List.cons $ term $ rest))
+        terms (Term.const [])
     in
     Term.(
       const make
@@ -98,24 +110,39 @@ let () =
           value & opt_all string []
           & info [ "I" ] ~docv:"DIR"
               ~doc:"Also look for compiled artifacts in $(docv). Repeatable.")
-      $ Arg.(
-          value & opt_all dotted []
-          & info [ "invariant" ] ~docv:"UNIT.VALUE"
-              ~doc:
-                "Also check this predicate, a function from the state to bool \
-                 in any unit. Repeatable.")
-      $ Arg.(
-          value & opt_all dotted []
-          & info [ "step" ] ~docv:"UNIT.VALUE"
-              ~doc:
-                "Also check this predicate on every step, a function from the \
-                 states before and after to bool in any unit. Repeatable.")
+      $ all
+          [
+            policy Every_state "invariant"
+              "Also check this predicate, a function from the state to bool in \
+               any unit. Repeatable.";
+            policy Every_step "step"
+              "Also check this predicate on every step, a function from the \
+               states before and after to bool in any unit. Repeatable.";
+            policy Eventually "eventually"
+              "Also check that this predicate, a function from the state to \
+               bool in any unit, holds at some point of every run. Repeatable.";
+            policy Leads_to "leads-to"
+              "Also check this function from the state to bool * bool in any \
+               unit: whenever the first holds, the second must hold then or \
+               later. Repeatable.";
+          ]
       $ Arg.(
           value & opt_all override []
           & info [ "domain" ]
               ~doc:
                 "The integers and quoted strings to use for one parameter of \
                  an action, like [@@tla.domain]. Repeatable.")
+      $ all
+          [
+            fair Weak "fair"
+              "Assume that this action is called at some point, unless it \
+               stops being able to change the state; like [@tla.fair]. \
+               Repeatable.";
+            fair Strong "strongly-fair"
+              "Assume that this action is called at some point, if again and \
+               again it is able to change the state; like \
+               [@tla.strongly_fair]. Repeatable.";
+          ]
       $ Arg.(
           value
           & vflag Commands.Text
@@ -179,8 +206,11 @@ let () =
          $(b,init) or a value marked [@tla.init]. Every exported function \
          $(b,t -> ... -> t) is an action; its parameters take all their \
          values, and those containing an int need a domain. Properties are \
-         predicates marked [@tla.invariant] or [@tla.step], --invariant and \
-         --step arguments and reachable assertions.";
+         predicates marked [@tla.invariant], [@tla.step], [@tla.eventually] or \
+         [@tla.leads_to], arguments of the options with the same names, and \
+         reachable assertions. An action marked [@tla.fair] or \
+         [@tla.strongly_fair] is not put off forever; the last two kinds of \
+         properties depend on that.";
     ]
   in
   let info name doc = Cmd.info name ~doc ~exits ~man in

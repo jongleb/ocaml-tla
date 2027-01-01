@@ -16,6 +16,7 @@ let load ~artifact ?policy module_name =
               { path = split path; scope = Every_state })
             (Option.to_list policy);
         overrides = [];
+        assumed_fair = [];
         locate_unit = (fun name -> Ok name);
       }
   in
@@ -53,13 +54,13 @@ let explore (model : Model.t) =
             match p.scope with
             | Every_state ->
                 Some (p.name, fun state -> run p.func [ state ] = Bool true)
-            | Every_step -> None)
+            | Every_step | Eventually | Leads_to -> None)
           model.properties;
       steps =
         List.filter_map
           (fun (p : Model.property) ->
             match p.scope with
-            | Every_state -> None
+            | Every_state | Eventually | Leads_to -> None
             | Every_step ->
                 Some
                   ( p.name,

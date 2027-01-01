@@ -42,6 +42,7 @@ let of_model (model : Model.t) =
   let ranked = ref [] and ordering = ref `Unused in
   let spellings = ref [] in
   let init = reserve "Init" and next = reserve "Next" in
+  let specification = reserve "Spec" in
   let operators = Hashtbl.create 16 in
   let binders = Hashtbl.create 64 in
   let binder (b : Expr.binder) =
@@ -584,7 +585,10 @@ let of_model (model : Model.t) =
           ( bounds,
             Apply (operator, List.map (fun (name, _) -> Name name) bounds) )
   in
-  (match List.map step actions with
+  let steps =
+    List.map (fun ((_, action) as named) -> (action, step named)) actions
+  in
+  (match List.map snd steps with
   | [] -> define ppf next [] (Truth false)
   | first :: rest ->
       define ppf next []
@@ -594,28 +598,70 @@ let of_model (model : Model.t) =
     | Tracked -> If (assign fault (Text no_fault), body, Truth true)
     | Absent -> body
   in
+  let asked =
+    match Model.temporal model.properties with
+    | [] -> `Plainly
+    | _ :: _ -> `Temporally
+  in
+  (match asked with
+  | `Plainly -> ()
+  | `Temporally ->
+      let unless_same =
+        match fault_variable with
+        | Tracked -> Sequence [ Name state; Name fault ]
+        | Absent -> Name state
+      in
+      define ppf specification []
+        (all_of
+           (Name init
+           :: Always { action = Name next; unless_same }
+           :: List.filter_map
+                (fun ((action : Model.action), step) ->
+                  Option.map
+                    (fun strength ->
+                      Fair { strength; action = step; unless_same })
+                    action.fairness)
+                steps)));
   let property_checks (property : Model.property) =
-    let prefix, arguments, always =
-      match property.scope with
-      | Every_state -> ("Inv_", [ Name state ], guarded)
-      | Every_step ->
-          ( "Step_",
-            [ Name state; Name (state ^ "'") ],
-            fun action -> Always { action; unless_same = state } )
+    let result =
+      call property.func
+        (match property.scope with
+        | Every_step -> [ Name state; Name (state ^ "'") ]
+        | Every_state | Eventually | Leads_to -> [ Name state ])
     in
-    let result = call property.func arguments in
+    let always =
+      match property.scope with
+      | Every_step -> fun action -> Always { action; unless_same = Name state }
+      | Every_state | Eventually | Leads_to -> guarded
+    in
+    let answered read =
+      always
+        (match totality property.func with
+        | Total -> read result
+        | Partial ->
+            let r = reserve "r" in
+            Let
+              ( [ (r, result) ],
+                If (succeeded (Name r), read (Item (Name r, 2)), Truth true) ))
+    in
+    let prefix, formula =
+      match property.scope with
+      | Every_state -> ("Inv_", answered Fun.id)
+      | Every_step -> ("Step_", answered Fun.id)
+      | Eventually -> ("Eventually_", Prefix ("<>", answered Fun.id))
+      | Leads_to ->
+          let no_cause = answered (fun both -> Prefix ("~", Item (both, 1))) in
+          ( "LeadsTo_",
+            Infix
+              ( "~>",
+                Prefix ("~", no_cause),
+                answered (fun both -> Item (both, 2)) ) )
+    in
     let holds = reserve (prefix ^ property.name) in
+    define ppf holds [] formula;
     match totality property.func with
-    | Total ->
-        define ppf holds [] (always result);
-        [ (holds, Holds property) ]
+    | Total -> [ (holds, Holds property) ]
     | Partial ->
-        let r = reserve "r" in
-        define ppf holds []
-          (always
-             (Let
-                ( [ (r, result) ],
-                  If (succeeded (Name r), Item (Name r, 2), Truth true) )));
         let evaluates = reserve ("Def_" ^ property.name) in
         define ppf evaluates [] (always (succeeded result));
         [ (holds, Holds property); (evaluates, Evaluates property) ]
@@ -721,15 +767,17 @@ let of_model (model : Model.t) =
   Format.pp_print_flush ppf ();
   let cfg =
     String.concat ""
-      ([ "INIT "; init; "\nNEXT "; next; "\n" ]
+      ((match asked with
+         | `Plainly -> [ "INIT "; init; "\nNEXT "; next; "\n" ]
+         | `Temporally -> [ "SPECIFICATION "; specification; "\n" ])
       @ List.map
           (fun (name, check) ->
             match check with
-            | Holds { scope = Every_step; _ }
+            | Holds { scope = Every_step | Eventually | Leads_to; _ }
             | Evaluates { scope = Every_step; _ } ->
                 "PROPERTY " ^ name ^ "\n"
             | Holds { scope = Every_state; _ }
-            | Evaluates { scope = Every_state; _ }
+            | Evaluates { scope = Every_state | Eventually | Leads_to; _ }
             | No_fault ->
                 "INVARIANT " ^ name ^ "\n")
           checks
@@ -832,6 +880,12 @@ let of_model (model : Model.t) =
                          ("values", `List (List.map Value.to_json p.domain));
                        ])
                    action.parameters) );
+            ( "fairness",
+              Option.fold ~none:`Null
+                ~some:(fun (strength : Model.fairness) ->
+                  text
+                    (match strength with Weak -> "weak" | Strong -> "strong"))
+                action.fairness );
             ( "choices",
               `List
                 (List.map
@@ -846,12 +900,9 @@ let of_model (model : Model.t) =
     in
     let check (operator, check) =
       let of_property suffix (p : Model.property) =
-        let kind =
-          match p.scope with Every_state -> "invariant" | Every_step -> "step"
-        in
         `Assoc
           [
-            ("kind", text (kind ^ suffix));
+            ("kind", text (Model.scope_name p.scope ^ suffix));
             ("name", text p.name);
             ("source", Span.to_json p.span);
           ]

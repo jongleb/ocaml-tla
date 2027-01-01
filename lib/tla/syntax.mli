@@ -20,7 +20,12 @@ type t =
   | Set of t list
   | Function of { index : string; domain : t; body : t }
   | Exists of (string * t) list * t
-  | Always of { action : t; unless_same : string }
-      (** Holds for every step that changes the variable. *)
+  | Always of { action : t; unless_same : t }
+      (** Holds for every step that changes the variables. *)
+  | Fair of {
+      strength : Ocaml_tla_core.Model.fairness;
+      action : t;
+      unless_same : t;
+    }
 
 val print : Format.formatter -> t -> unit

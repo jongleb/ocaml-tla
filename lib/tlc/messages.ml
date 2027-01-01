@@ -4,7 +4,10 @@ type statistics = { generated : int; distinct : int; queued : int }
 
 type ending =
   | Completed of statistics
-  | Violated of string * statistics option
+  | Violated of {
+      checks : string * string list;
+      statistics : statistics option;
+    }
   | Exhausted of string
   | Broken of string
 
@@ -85,12 +88,26 @@ let ending ~exit_code messages =
     List.filter_map
       (fun message ->
         let name status format =
-          scan message.body format (fun name -> (status, name))
+          scan message.body format (fun name -> (status, (name, [])))
         in
         match message.code with
         | 2110 -> name 12 "Invariant %s is violated."
         | 2107 -> name 12 "Invariant %s is violated by the initial state"
         | 2112 -> name 13 "Action property %s is violated."
+        | 2116 -> (
+            match
+              String.split_on_char ' ' message.body
+              |> List.concat_map (String.split_on_char ',')
+              |> List.filter (fun word -> word <> "" && word <> "and")
+            with
+            | "Temporal" :: ("property" | "properties") :: first :: rest ->
+                Option.map
+                  (fun others -> (13, (first, others)))
+                  (match List.rev rest with
+                  | "violated." :: ("was" | "were") :: others ->
+                      Some (List.rev others)
+                  | _ -> None)
+            | _ -> None)
         | _ -> None)
       messages
   in
@@ -117,7 +134,7 @@ let ending ~exit_code messages =
   | None, 0, [], Some ({ queued = 0; _ } as statistics)
     when finished && errors = [] && body 2193 messages <> None ->
       Completed statistics
-  | None, _, [ (status, name) ], _
+  | None, _, [ (status, checks) ], _
     when exit_code = status && finished && body 2193 messages = None ->
-      Violated (name, statistics)
+      Violated { checks; statistics }
   | None, _, _, _ -> Broken (describe ())

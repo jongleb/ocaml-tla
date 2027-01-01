@@ -7,7 +7,11 @@ type statistics = { generated : int; distinct : int; queued : int }
 (** How the run ended, read from message codes and the exit status. *)
 type ending =
   | Completed of statistics
-  | Violated of string * statistics option  (** The TLA+ operator. *)
+  | Violated of {
+      checks : string * string list;
+          (** The TLA+ operators; TLC may blame several temporal ones. *)
+      statistics : statistics option;
+    }
   | Exhausted of string
   | Broken of string
 

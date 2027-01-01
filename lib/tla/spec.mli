@@ -2,7 +2,7 @@
 
 open Ocaml_tla_core
 
-(** What a violated TLC invariant or action property means. *)
+(** What a violated TLC invariant or property means. *)
 type check =
   | Holds of Model.property
   | Evaluates of Model.property  (** The predicate itself does not fail. *)

@@ -21,7 +21,11 @@ let print t =
       t.analysis
   in
   (match t.witness with
-  | Some { finding = Property_violated property; _ } ->
+  | Some
+      {
+        finding = Property_violated property | Never_fulfilled { property; _ };
+        _;
+      } ->
       line "%s  %s  (%s)" title property.name (Span.to_string property.span)
   | Some { finding = Evaluation_failed fault; _ } ->
       line "%s  %s" title (fault_text fault)
@@ -88,6 +92,16 @@ let print t =
             (Option.fold ~none:"" ~some:(( ^ ) " for ") (extent_text extent)))
         decided)
     steps;
+  Option.iter
+    (fun (witness : Replay.witness) ->
+      match witness.finding with
+      | Never_fulfilled { continuation = Stops; _ } ->
+          line "   then the state never changes again"
+      | Never_fulfilled { continuation = Repeats { from; call }; _ } ->
+          line "   then %s leads back to %d, and so on forever" (call_text call)
+            from
+      | Property_violated _ | Evaluation_failed _ -> ())
+    t.witness;
   let describe (analysis : Analysis.t) =
     line "state      %s"
       (Option.fold ~none:"unknown" ~some:Ty.to_string analysis.state);
@@ -104,17 +118,23 @@ let print t =
     in
     List.iter
       (fun (action : Analysis.action) ->
-        line "action     %s  (%s)"
+        line "action     %s%s  (%s)"
           (String.concat " "
              (action.action_name :: List.map parameter action.parameters))
+          (Option.fold ~none:""
+             ~some:(fun (strength : Model.fairness) ->
+               match strength with
+               | Weak -> ", fair"
+               | Strong -> ", strongly fair")
+             action.fairness)
           (Span.to_string action.action_span))
       analysis.actions;
     List.iter
       (fun (p : Model.property) ->
-        line "%-9s  %s  (%s)"
+        line "%-10s %s  (%s)"
           (match p.scope with
-          | Every_state -> "invariant"
-          | Every_step -> "step")
+          | Leads_to -> "leads to"
+          | Every_state | Every_step | Eventually -> Model.scope_name p.scope)
           p.name (Span.to_string p.span))
       analysis.properties;
     List.iter

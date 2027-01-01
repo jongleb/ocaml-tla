@@ -11,6 +11,7 @@ type selection = {
   includes : string list;
   policies : Analysis.policy list;
   overrides : Analysis.override list;
+  assumed_fair : Analysis.assumed_fair list;
   format : format;
 }
 (** The options shared by every command. *)

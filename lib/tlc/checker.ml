@@ -50,7 +50,7 @@ let check settings (spec : Spec.t) =
     let text = String.trim text in
     if String.length text > 2000 then String.sub text 0 2000 ^ "..." else text
   in
-  let witness check =
+  let witness checks =
     match
       In_channel.with_open_bin (file "trace.json") In_channel.input_all
       |> Yojson.Safe.from_string
@@ -59,7 +59,7 @@ let check settings (spec : Spec.t) =
         Result.fold
           ~ok:(fun witness -> Found witness)
           ~error:(fun reason -> Broken reason)
-          (Replay.run spec ~check json)
+          (Replay.run spec ~checks json)
     | exception Sys_error _ -> Broken "TLC reported a violation without a trace"
     | exception Yojson.Json_error message ->
         Broken ("the TLC trace is not valid JSON: " ^ message)
@@ -78,8 +78,8 @@ let check settings (spec : Spec.t) =
     | Ok messages -> (
         match Messages.ending ~exit_code messages with
         | Completed statistics -> run Completed messages (Some statistics)
-        | Violated (check, statistics) ->
-            run (witness check) messages statistics
+        | Violated { checks; statistics } ->
+            run (witness checks) messages statistics
         | Exhausted reason -> run (Exhausted reason) messages None
         | Broken reason -> run (Broken (excerpt reason)) messages None)
   in

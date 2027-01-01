@@ -136,6 +136,105 @@ let membership (s : Subjects.t) =
                   ()
               | _ -> Suite.fail "state sets differ:\n%s" result.stdout)))
 
+let liveness round (s : Subjects.t) =
+  let (Subject (name, _)) = s.native in
+  Suite.test ("TLC agrees on temporal properties: " ^ name) (fun () ->
+      let model =
+        Lowered.load
+          ~artifact:(Filename.concat context s.artifact)
+          ?policy:s.policy s.module_name
+      in
+      let invariants =
+        List.filter
+          (fun (p : Model.property) -> p.scope = Every_state)
+          model.properties
+      in
+      let pair index ((cause : Model.property), (effect_ : Model.property)) =
+        let state : Expr.binder = { name = "s"; id = 1_000_000 + index } in
+        let make ty desc : Expr.t = { desc; ty; span = cause.span } in
+        let ask (p : Model.property) =
+          make Ty.Bool (Call (p.func, [ make model.state (Variable state) ]))
+        in
+        let func : Model.func =
+          {
+            id = Printf.sprintf "pair_%d" index;
+            params = [ state ];
+            choices = [];
+            cycle = None;
+            body =
+              make
+                (Ty.Tuple [ Bool; Bool ])
+                (Tuple [ make Ty.Bool (Not (ask cause)); ask effect_ ]);
+            span = cause.span;
+          }
+        in
+        let property : Model.property =
+          {
+            name = Printf.sprintf "%s to %s" cause.name effect_.name;
+            func = func.id;
+            scope = Leads_to;
+            span = cause.span;
+          }
+        in
+        (func, property)
+      in
+      let pairs =
+        List.concat_map
+          (fun cause -> List.map (fun effect_ -> (cause, effect_)) invariants)
+          invariants
+        |> List.mapi pair
+      in
+      let fairness position : Model.fairness option =
+        match (round + position) mod 3 with
+        | 0 -> Some Strong
+        | 1 -> Some Weak
+        | _ -> None
+      in
+      let model =
+        {
+          model with
+          functions = model.functions @ List.map fst pairs;
+          actions =
+            List.mapi
+              (fun position (action : Model.action) ->
+                { action with fairness = fairness position })
+              model.actions;
+          properties =
+            List.map
+              (fun (p : Model.property) -> { p with scope = Eventually })
+              invariants
+            @ List.map snd pairs;
+        }
+      in
+      let verdict properties =
+        fst (Checker.check settings (Spec.of_model { model with properties }))
+      in
+      let check expected properties =
+        match (expected, verdict properties) with
+        | `Failure, Found { finding = Evaluation_failed _; _ }
+        | `Holds, Completed
+        | `Broken, Found { finding = Never_fulfilled _; _ } ->
+            ()
+        | _, Broken reason -> Suite.fail "TLC run broken: %s" reason
+        | _ ->
+            Suite.fail "the graph and TLC disagree on %s"
+              (String.concat ", "
+                 (List.map (fun (p : Model.property) -> p.name) properties))
+      in
+      match Liveness.unfulfilled model with
+      | Error _ -> check `Failure model.properties
+      | Ok broken ->
+          List.iter
+            (fun (expected, properties) ->
+              if properties <> [] then check expected properties)
+            [
+              (`Broken, broken);
+              ( `Holds,
+                List.filter
+                  (fun property -> not (List.mem property broken))
+                  model.properties );
+            ])
+
 type expectation = {
   title : string;
   source : string;
@@ -175,11 +274,143 @@ let () =
     let (Subject (_, native)) = s.native in
     (Native.explore native).ending = Safe
   in
+  let bounded (s : Subjects.t) =
+    let (Subject (_, native)) = s.native in
+    List.compare_length_with (Native.explore native).states 150 <= 0
+  in
+  let request fairness =
+    "type t = Idle | Waiting | Done\n\
+     let init = Idle\n\
+     let ask s = if s = Idle then Waiting else s\n\
+     let" ^ fairness
+    ^ " answer s = if s = Waiting then Done else s\n\
+       let reset s = if s = Done then Idle else s\n\n\
+       let[@tla.leads_to] answered s = (s = Waiting, s = Done)"
+  in
+  let channel fairness =
+    "type t = { sent : bool; got : bool }\n\
+     let init = { sent = false; got = false }\n\
+     let[@tla.fair] send s = { s with sent = true }\n\
+     let lose s = { s with sent = false }\n\
+     let" ^ fairness
+    ^ " receive s = if s.sent then { s with got = true } else s\n\
+       let[@tla.eventually] delivered s = s.got"
+  in
   Suite.run ~jobs:6
     (List.map subject Subjects.all
     @ List.map membership
         (List.filteri (fun i _ -> i < 10) (List.filter passing Subjects.all))
+    @ List.mapi liveness (List.filter bounded Subjects.all)
     @ [
+        checked
+          {
+            title = "nothing happens without fairness";
+            source = request "";
+            arguments = [];
+            code = 1;
+            says =
+              [
+                "VIOLATION  M.answered  (m.ml:7:0)";
+                "1  ask          Waiting";
+                "then the state never changes again";
+              ];
+          };
+        checked
+          {
+            title = "a fair action answers every request";
+            source = request "[@tla.fair]";
+            arguments = [];
+            code = 0;
+            says =
+              [
+                "answer, fair";
+                "leads to   M.answered";
+                "assuming   answer is called at some point";
+              ];
+          };
+        checked
+          {
+            title = "fairness from the command line";
+            source = request "";
+            arguments = [ "--fair"; "answer" ];
+            code = 0;
+            says = [ "answer, fair" ];
+          };
+        checked
+          {
+            title = "weak fairness is not enough for a lossy channel";
+            source = channel "[@tla.fair]";
+            arguments = [];
+            code = 1;
+            says =
+              [
+                "VIOLATION  M.delivered"; "then lose leads back to 0, and so on";
+              ];
+          };
+        checked
+          {
+            title = "strong fairness is enough for a lossy channel";
+            source = channel "[@tla.strongly_fair]";
+            arguments = [];
+            code = 0;
+            says = [ "receive, strongly fair" ];
+          };
+        checked
+          {
+            title = "a loop in the JSON report";
+            source = channel "[@tla.fair]";
+            arguments = [ "--json" ];
+            code = 1;
+            says =
+              [
+                "\"kind\": \"eventually\"";
+                "\"loop\": { \"from\": 0, \"call\": \"lose\" }";
+                "\"fairness\": \"weak\"";
+              ];
+          };
+        checked
+          {
+            title = "an assertion failing in a temporal property";
+            source =
+              start
+              ^ "let init = { n = 0 }\n\
+                 let[@tla.fair] up s = if s.n < 3 then { n = s.n + 1 } else s\n\
+                 let[@tla.eventually] high s = assert (s.n < 2); s.n = 3";
+            arguments = [];
+            code = 1;
+            says = [ "VIOLATION  assertion failed in M.high"; "2  up" ];
+          };
+        checked
+          {
+            title = "a failing action next to a temporal property";
+            source =
+              start
+              ^ "let init = { n = 0 }\n\
+                 let[@tla.fair] up s = assert (s.n < 2); { n = s.n + 1 }\n\
+                 let[@tla.eventually] high s = s.n = 2";
+            arguments = [];
+            code = 1;
+            says = [ "VIOLATION  assertion failed in M.up"; "3  up" ];
+          };
+        checked
+          {
+            title = "fairness does not choose the argument";
+            source =
+              start
+              ^ "let init = { n = 0 }\n\
+                 let[@tla.fair] set (_ : t) n = { n } [@@tla.domain (\"n\", \
+                 [0; 1; 2])]\n\
+                 let[@tla.eventually] two s = s.n = 2";
+            arguments = [];
+            code = 1;
+            says = [ "1  set 1"; "then set 0 leads back to 0" ];
+          };
+        range "range escape in a temporal property"
+          (start
+         ^ "let init = { n = 1 }\n\
+            let up s = if s.n < 3 then { n = s.n + 1 } else s\n\
+            let[@tla.eventually] ok s = s.n + 1_000_000 > 0")
+          "M.ok";
         range "T11 range escape in init"
           (start ^ "let init = { n = 1_000_000 + 1 }\nlet keep s = { n = s.n }"
          ^ property)

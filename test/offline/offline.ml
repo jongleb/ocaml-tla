@@ -293,6 +293,51 @@ let discovery =
          "let keep s = { n = s.n }\n\
           let[@tla.invariant] [@tla.step] two a b = a.n = b.n")
       [ "[conflicting_attributes]" ];
+    accepts "temporal properties and fairness in the specification"
+      (around
+         "let[@tla.fair] keep s = { n = s.n }\n\
+          let[@tla.strongly_fair] zero (_ : t) = { n = 0 }\n\
+          let[@tla.eventually] done_ s = s.n = 0\n\
+          let[@tla.leads_to] back s = (s.n = 1, s.n = 0)")
+      [
+        "keep, fair";
+        "zero, strongly fair";
+        "eventually M.done_";
+        "leads to   M.back";
+        "excluded   back: a temporal property";
+      ];
+    rejects "a cause without an effect"
+      (around "let keep s = { n = s.n }\nlet[@tla.leads_to] one s = s.n = 0")
+      [ "[invalid_leads_to]"; "M.t -> bool * bool" ];
+    rejects "what eventually holds is a predicate"
+      (around
+         "let keep s = { n = s.n }\n\
+          let[@tla.eventually] one s = (true, s.n = 0)")
+      [ "[invalid_eventually]"; "M.t -> bool" ];
+    rejects "a fair property"
+      (around
+         "let keep s = { n = s.n }\n\
+          let[@tla.eventually] [@tla.fair] one s = s.n = 0")
+      [ "[conflicting_attributes]"; "not an action" ];
+    rejects "fair in two ways"
+      (around "let[@tla.fair] [@tla.strongly_fair] keep s = { n = s.n }")
+      [ "[conflicting_attributes]"; "earlier fairness" ];
+    rejects "a fair query"
+      (around "let keep s = { n = s.n }\nlet[@tla.fair] size s = s.n")
+      [ "[invalid_fairness]"; "size is not an action" ];
+    rejects
+      ~command:(emit @ [ "--fair"; "nope" ])
+      "an unknown fair action"
+      (around "let keep s = { n = s.n }")
+      [ "[unused_fairness]"; "--fair nope" ];
+    accepts "fairness without temporal properties is reported"
+      (around "let[@tla.fair] keep s = { n = s.n }")
+      [ "[unused_fairness]"; "only temporal properties" ];
+    accepts "temporal properties outside the root are reported"
+      (around "let keep s = { n = s.n }"
+      ^ "module Other = struct let[@tla.eventually] lost (a : t) = a.n = 0 end"
+      )
+      [ "[temporal_not_checked]" ];
     accepts "properties of steps outside the root are reported"
       (around "let keep s = { n = s.n }"
       ^ "module Other = struct let[@tla.step] lost (a : t) b = a = b end")
@@ -807,6 +852,27 @@ let units =
         code = 0;
         says = [ "step       Policy.ok" ];
       };
+    answers "external temporal properties"
+      {
+        files =
+          policy
+            "let low s = Bank.balance s < 10\n\
+             let paid s = (Bank.balance s > 10, Bank.balance s < 10)";
+        command =
+          [
+            "emit";
+            "bank.cmt";
+            "--eventually";
+            "Policy.low";
+            "--leads-to";
+            "Policy.paid";
+            "--strongly-fair";
+            "spend";
+          ];
+        code = 0;
+        says =
+          [ "eventually Policy.low"; "leads to   Policy.paid"; "strongly fair" ];
+      };
     answers "an unknown external property of steps"
       {
         files = bank_files;
@@ -1098,7 +1164,7 @@ let output =
                     Suite.equal "fields"
                       ~expected:
                         "schema_version status model assumptions diagnostics \
-                         stats property trace"
+                         stats property trace loop"
                       (String.concat " " (List.map fst fields))
                 | _ -> Suite.fail "not an object");
                 if Cli.json result "status" <> `String status then
@@ -1124,8 +1190,9 @@ type impostor = {
 
 let backend =
   let source =
-    around "let up s = if s.n < 3 then { n = s.n + 1 } else s"
-    ^ "let[@tla.step] grows before after = after.n > before.n"
+    around "let[@tla.fair] up s = if s.n < 3 then { n = s.n + 1 } else s"
+    ^ "let[@tla.step] grows before after = after.n > before.n\n\
+       let[@tla.eventually] high s = s.n = 3"
   in
   let message code severity body =
     Printf.sprintf "@!@!@STARTMSG %d:%d @!@!@\n%s\n@!@!@ENDMSG %d @!@!@\n" code
@@ -1146,17 +1213,25 @@ let backend =
     message 2112 1 "Action property Step_M_grows is violated."
     ^ statistics ^ finished
   in
+  let unfulfilled =
+    message 2116 1 "Temporal property Eventually_M_high was violated."
+    ^ statistics ^ finished
+  in
   let print text code =
     Printf.sprintf "cat <<'EOF'\n%sEOF\nexit %d" text code
   in
   let state index fault n =
     Printf.sprintf "[%d,{\"fault\":\"%s\",\"s\":{\"n\":%s}}]" index fault n
   in
-  let trace states =
+  let trace ?back states =
     let edge a b = Printf.sprintf "[%s,{\"name\":\"Act_up\"},%s]" a b in
     let rec edges = function
       | a :: (b :: _ as rest) -> edge a b :: edges rest
-      | [ _ ] | [] -> []
+      | [ last ] ->
+          List.map
+            (fun back -> edge last (List.nth states back))
+            (Option.to_list back)
+      | [] -> []
     in
     Printf.sprintf "{\"counterexample\":{\"state\":[%s],\"action\":[%s]}}"
       (String.concat "," states)
@@ -1245,6 +1320,33 @@ let backend =
       (broken
          ~trace:(trace [ state 1 "none" "0" ])
          (print stepped 13) "too short for M.grows");
+    case "a run that could go on"
+      (broken
+         ~trace:(trace ~back:0 [ state 1 "none" "0" ])
+         (print unfulfilled 13) "not fair to up");
+    case "a run that ends"
+      (broken
+         ~trace:(trace [ state 1 "none" "0"; state 2 "none" "1" ])
+         (print unfulfilled 13) "does not go on forever");
+    case "a run that gets there"
+      (broken
+         ~trace:
+           (trace ~back:3
+              [
+                state 1 "none" "0";
+                state 2 "none" "1";
+                state 3 "none" "2";
+                state 4 "none" "3";
+              ])
+         (print unfulfilled 13) "M.high holds");
+    case "a forged way back"
+      (broken
+         ~trace:(trace ~back:0 [ state 1 "none" "0"; state 2 "none" "1" ])
+         (print unfulfilled 13) "cannot reproduce step 2");
+    case "a loop that breaks an invariant"
+      (broken
+         ~trace:(trace ~back:0 [ state 1 "none" "0" ])
+         (print violated 12) "does not fit the property");
     case "a violated step with the status of an invariant"
       (broken
          ~trace:(trace [ state 1 "none" "0"; state 2 "none" "1" ])

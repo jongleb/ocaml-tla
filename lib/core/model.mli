@@ -33,10 +33,16 @@ type parameter = {
   domain : Value.t list;  (** Never empty, without duplicates. *)
 }
 
+(** What is assumed about calls to an action that can change the state. *)
+type fairness =
+  | Weak  (** They come, unless at some point they can no longer change it. *)
+  | Strong  (** They come, if they can change it again and again. *)
+
 type action = {
   name : string;
   func : string;
   parameters : parameter list;
+  fairness : fairness option;
   span : Span.t;
 }
 
@@ -44,6 +50,8 @@ type action = {
 type scope =
   | Every_state
   | Every_step  (** A call that changes the state; the state before is first. *)
+  | Eventually  (** Some state from [init] on. *)
+  | Leads_to  (** Two answers: after the first holds, the second will. *)
 
 type property = { name : string; func : string; scope : scope; span : Span.t }
 
@@ -58,6 +66,9 @@ type t = {
       (** Callees come before callers, except in a circle. *)
   sites : Site.t list;
 }
+
+val scope_name : scope -> string
+val temporal : property list -> property list
 
 type input = { arguments : Value.t list; decisions : bool list }
 (** One way to take an action; decisions are in the order of its choices. *)

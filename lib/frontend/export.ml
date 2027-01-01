@@ -66,6 +66,8 @@ let classify (state : State.t) (role : Annotation.role) (target : Program.value)
   | Ignored, _, _ -> Not_a_transition "ignored by [@tla.ignore]"
   | Property Every_state, _, _ -> Not_a_transition "an invariant"
   | Property Every_step, _, _ -> Not_a_transition "a property of steps"
+  | Property (Eventually | Leads_to), _, _ ->
+      Not_a_transition "a temporal property"
   | Init, _, _ -> Not_a_transition "the initial state"
   | _, [], _ -> Not_a_transition "a constant"
   | _, _, `Polymorphic ->

@@ -11,12 +11,16 @@ type override = {
 type policy = { path : string list; scope : Model.scope }
 (** A property named from outside; the path starts with the unit. *)
 
+type assumed_fair = { action : string; strength : Model.fairness }
+(** An action that is fair by request, not by attribute. *)
+
 type request = {
   unit : Compiled_unit.t;
   store : Unit_store.t;
   module_path : string list;  (** Empty when no module was requested. *)
   policies : policy list;
   overrides : override list;
+  assumed_fair : assumed_fair list;
   locate_unit : string -> (string, string) result;
       (** From the name in the source to the compiled unit's name. *)
 }
@@ -27,6 +31,7 @@ type parameter = { name : string; type_name : string; domain : domain }
 type action = {
   action_name : string;
   parameters : parameter list;
+  fairness : Model.fairness option;
   action_span : Span.t;
 }
 

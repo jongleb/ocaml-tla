@@ -1,14 +1,14 @@
 # ocaml-tla
 
-Checks safety properties of pure OCaml modules. It reads the typed tree the
+Checks safety and temporal properties of pure OCaml modules. It reads the typed tree the
 compiler already produced, turns the module's public functions into state
 transitions, and has [TLC](https://github.com/tlaplus/tlaplus) visit every
 reachable state. When a property fails you get a sequence of OCaml calls. You
 never write TLA+.
 
 A passing check means the listed properties hold in every state and step reachable
-through the listed actions and input values. It says nothing about other inputs,
-liveness, concurrency or code outside the model.
+through the listed actions and input values, and temporal ones in every run that is fair
+as declared. It says nothing about other inputs, concurrency or code outside the model.
 
 ## Install
 
@@ -94,7 +94,7 @@ dune exec ocaml-tla -- check examples/bank.ml --invariant Bank_policy.non_negati
 | State | `type t`, or a type marked `type[@tla.state]` |
 | Start | `init`, or a value marked `let[@tla.init]` |
 | Actions | every exported `t -> ... -> t`, also when it returns the state in a tuple, an `option` or a `result`; `let[@tla.action]` insists on it, `let[@tla.ignore]` opts out |
-| Properties | `let[@tla.invariant]` predicates, `let[@tla.step]` predicates, `--invariant Unit.value`, `--step Unit.value`, and `assert` in reachable code |
+| Properties | `let[@tla.invariant]` predicates, `let[@tla.step]` predicates, `let[@tla.eventually]` and `let[@tla.leads_to]` for [whole runs](#what-must-happen), the options `--invariant`, `--step`, `--eventually` and `--leads-to` with a `Unit.value`, and `assert` in reachable code |
 
 An invariant looks at one state. A property of steps looks at the states before and
 after a call, for rules that no single state can break:
@@ -105,6 +105,52 @@ let[@tla.step] stays_closed before after = before.phase = Open || after.phase = 
 
 It is asked about every call that changes the state; a call that returns the same state,
 or fails, is not a step.
+
+### What must happen
+
+Invariants and steps say what never goes wrong. Temporal properties say that something
+does happen, in every run:
+
+```ocaml
+type t = Idle | Waiting | Done
+
+let init = Idle
+let ask s = if s = Idle then Waiting else s
+let[@tla.fair] answer s = if s = Waiting then Done else s
+let reset s = if s = Done then Idle else s
+
+let[@tla.leads_to] answered s = (s = Waiting, s = Done)
+```
+
+- `let[@tla.eventually] p : t -> bool` holds in some state of every run.
+- `let[@tla.leads_to] p : t -> bool * bool` is a cause and its effect: whenever the first
+  is true, the second is true in that state or a later one. With `true` as the cause, the
+  effect has to come again and again.
+
+Nobody has to call anything, so a run may stop in any state. Without `[@tla.fair]`, the
+example fails:
+
+```console
+VIOLATION  M.answered  (m.ml:8:0)
+0  init         Idle
+1  ask          Waiting
+   then the state never changes again
+```
+
+Fairness says which calls do come. Only those that change the state count:
+
+| Mark | Option | Meaning |
+| --- | --- | --- |
+| `let[@tla.fair]` | `--fair ACTION` | the action is called at some point, unless it stops being able to change the state |
+| `let[@tla.strongly_fair]` | `--strongly-fair ACTION` | the same, even if in between it is not always able to |
+
+A message that is sent again after each loss needs the second one to be received. Fairness is
+about the action, not its arguments: a fair `set` with the domain `[0; 1]` may be called with
+`0` forever, and the same goes for the answers of `[@tla.either]`. The report lists every fair
+action as an assumption, so mark only what your program really guarantees.
+
+An endless run is shown as its first calls and the way back, such as `then lose leads back to 0,
+and so on forever`. It is not always the shortest one.
 
 An action may return `t * reply`, `t option`, `(t, error) result` or a mix of them. The
 model follows the state and drops the rest; `None` and `Error` leave the state as it
@@ -148,10 +194,11 @@ and PPXs, so use it on projects you trust. The tool itself never runs your code.
 that would stop `check`.
 
 The JSON object always has `schema_version`, `status`, `model`, `assumptions`,
-`diagnostics`, `stats`, `property` and `trace`. Lines count from 1 and columns
+`diagnostics`, `stats`, `property`, `trace` and `loop`. Lines count from 1 and columns
 count bytes from 0, as in OCaml's own messages. In a trace, `matching_calls`
 above 1 means other calls lead to the same state, so the one shown is only one
-possible cause.
+possible cause. For a broken temporal property `loop` has the index the run goes back to
+and the call that does it, or `null` if the last state stays.
 
 ## As a Dune test
 
@@ -272,7 +319,7 @@ range ends the check as inconclusive. Deadlock is not reported.
 | Code | What to do |
 | --- | --- |
 | `missing_domain` | list the integers or strings with `[@@tla.domain]` or `--domain` |
-| `no_properties` | mark a predicate, or pass `--invariant` or `--step` |
+| `no_properties` | mark a predicate, or pass `--invariant`, `--step`, `--eventually` or `--leads-to` |
 | `ambiguous_action` | the function returns the state but does not take it first: add a wrapper, or mark it `[@tla.ignore]` |
 | `export_not_checked` | for example `t -> t list` or `t -> t * t`: add a wrapper that returns just `t` |
 | `unsafe_initialization` | the module runs code at startup that cannot be shown harmless; move the pure part to its own module, or trust it with `[@@@tla.trust_startup]` |
@@ -288,8 +335,8 @@ dune build @runtest-tlc   # live: needs TLC, fails without it
 ```
 
 Both suites compare the translation with the real compiled functions, explored by
-a separate enumerator in `test/support/native.ml`. The 32 models in
-`test/generated` come from fixed seeds. Only `lib/frontend` uses the compiler's
+a separate enumerator in `test/support/native.ml`; `test/support/liveness.ml`
+decides temporal properties a second time. The 32 models in `test/generated` come from fixed seeds. Only `lib/frontend` uses the compiler's
 libraries. What differs between versions is behind `compat.mli`; to support
 another one, add its implementation to `lib/frontend/compat` and a rule to
 `lib/frontend/dune`.
